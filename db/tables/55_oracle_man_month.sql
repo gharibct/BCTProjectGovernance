@@ -40,6 +40,12 @@ CREATE TABLE IF NOT EXISTS integration_load_run (
 );
 ALTER TABLE integration_load_run ADD COLUMN IF NOT EXISTS project_allocations_inserted INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE integration_load_run ADD COLUMN IF NOT EXISTS project_allocations_updated INTEGER NOT NULL DEFAULT 0;
+-- FTP feed (scripts/import_man_month.py --from-ftp): file SHA-256 + FTP last-modified
+-- time (a scheduled run skips a month already loaded from the same file), and
+-- whether man-months were read from a month column or calculated.
+ALTER TABLE integration_load_run ADD COLUMN IF NOT EXISTS source_checksum TEXT;
+ALTER TABLE integration_load_run ADD COLUMN IF NOT EXISTS source_modified_at TIMESTAMPTZ;
+ALTER TABLE integration_load_run ADD COLUMN IF NOT EXISTS man_month_basis TEXT CHECK (man_month_basis IN ('REPORTED', 'CALCULATED'));
 
 CREATE TABLE IF NOT EXISTS integration_man_month (
     id UUID PRIMARY KEY,
@@ -86,7 +92,10 @@ ALTER TABLE integration_man_month ADD COLUMN IF NOT EXISTS project_ou TEXT;
 ALTER TABLE integration_man_month ADD COLUMN IF NOT EXISTS project_sbu_code TEXT;
 ALTER TABLE integration_man_month ADD COLUMN IF NOT EXISTS project_sbu_name TEXT;
 ALTER TABLE integration_man_month ADD COLUMN IF NOT EXISTS project_practice TEXT;
+ALTER TABLE integration_man_month ADD COLUMN IF NOT EXISTS email TEXT;
 
+-- Source columns the importer doesn't map (header -> value), so new feed columns aren't lost.
+ALTER TABLE integration_man_month ADD COLUMN IF NOT EXISTS extra_columns JSONB;
 CREATE INDEX IF NOT EXISTS idx_integration_man_month_month ON integration_man_month(month_start);
 CREATE INDEX IF NOT EXISTS idx_integration_man_month_employee ON integration_man_month(employee_number);
 CREATE INDEX IF NOT EXISTS idx_integration_man_month_project ON integration_man_month(project_number);
@@ -115,6 +124,8 @@ ALTER TABLE oracle_employee_master ADD COLUMN IF NOT EXISTS operating_unit TEXT;
 ALTER TABLE oracle_employee_master ADD COLUMN IF NOT EXISTS doj DATE;
 ALTER TABLE oracle_employee_master ADD COLUMN IF NOT EXISTS termination_date DATE;
 ALTER TABLE oracle_employee_master ADD COLUMN IF NOT EXISTS location TEXT;
+ALTER TABLE oracle_employee_master ADD COLUMN IF NOT EXISTS email TEXT;
+CREATE INDEX IF NOT EXISTS idx_oracle_employee_master_email ON oracle_employee_master(lower(email));
 
 CREATE TABLE IF NOT EXISTS oracle_project_master (
     id UUID PRIMARY KEY,

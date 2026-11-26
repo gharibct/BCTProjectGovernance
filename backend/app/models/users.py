@@ -23,6 +23,10 @@ class User(Base, UUIDPrimaryKey, TimestampColumns):
     full_name: Mapped[str]
     email: Mapped[str] = mapped_column(unique=True)
     role_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("roles.id"))
+    # Optional home Geo / Region (descriptive only — ownership scoping is
+    # user_geos / user_accounts below). Region must belong to the Geo.
+    geo_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("geos.id"), default=None)
+    region_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("regions.id"), default=None)
     is_active: Mapped[bool]
     # Local scrypt hash for AUTH_TYPE=password; null when no local password is
     # set (see app/core/security.py, app/api/v1/endpoints/auth.py).

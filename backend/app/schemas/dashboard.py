@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -889,6 +890,9 @@ class FindingRow(BaseModel):
 class ActionRow(BaseModel):
     action_id: UUID
     level: ActionLevel
+    # The Geo/Account/Project id the action belongs to — lets the Action
+    # Tracking Dashboard open the action's detail drawer.
+    level_value: str
     scope_label: str
     title: str
     assigned_to_name: str | None = None
@@ -988,8 +992,9 @@ class HighRiskAccountRow(HealthMatrixRow):
     # Onsite + Offshore FTE from the account's filed status report for the
     # period (None when not filed or neither figure was entered).
     total_fte: float | None = None
-    # Status of the filed report for the period: "Submitted" / "Approved", None
-    # when nothing is filed. Lets the UI send approvers to the approval page.
+    # Status of the report for the period: "Submitted" / "Approved" (Project Health
+    # rows also "Draft" / "Rejected"), None when no report exists. Lets the UI send
+    # approvers to the approval page and pick the Project Health action buttons.
     report_status: str | None = None
     # "Red" / "Amber" / "Green" / "Not Submitted" (Green only
     # on the Delivery Health Dashboard).
@@ -1047,7 +1052,7 @@ class HighRisksResponse(BaseModel):
 # person, the weekly reports they owed (as PM of projects and/or DM of accounts)
 # vs filed, for the Weekly periods that end inside the selected month.
 class PmDmCompliancePeriod(BaseModel):
-    id: UUID
+    id: UUID | None  # None in the monthly view (a calendar month, not a reporting period)
     label: str
     start_date: date
     end_date: date
@@ -1056,6 +1061,15 @@ class PmDmCompliancePeriod(BaseModel):
 class PmDmComplianceWeek(BaseModel):
     period_id: UUID
     label: str
+    end_date: date
+
+
+class PmDmComplianceMonth(BaseModel):
+    """Monthly view's period combo option: a month with at least one completed week."""
+
+    key: str  # "YYYY-MM"
+    label: str  # "Nov 2026"
+    start_date: date
     end_date: date
 
 
@@ -1089,6 +1103,7 @@ class PmDmComplianceSummary(BaseModel):
 
 
 class PmDmComplianceResponse(BaseModel):
+    view: Literal["week", "month"] = "week"
     period: PmDmCompliancePeriod | None
     weeks: list[PmDmComplianceWeek]
     rows: list[PmDmComplianceRow]

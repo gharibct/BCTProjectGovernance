@@ -23,6 +23,8 @@ class UserBase(BaseModel):
     full_name: str
     email: str
     role_id: UUID
+    geo_id: UUID | None = None
+    region_id: UUID | None = None
     is_active: bool = True
     mfa_enrolled: bool = False
 
@@ -35,6 +37,9 @@ class UserUpdate(BaseModel):
     full_name: str | None = None
     email: str | None = None
     role_id: UUID | None = None
+    # Send null explicitly to clear (update uses exclude_unset).
+    geo_id: UUID | None = None
+    region_id: UUID | None = None
     is_active: bool | None = None
     mfa_enrolled: bool | None = None
     mfa_enrolled_at: datetime | None = None

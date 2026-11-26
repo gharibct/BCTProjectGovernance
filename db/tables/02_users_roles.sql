@@ -21,6 +21,10 @@ CREATE TABLE users (
     full_name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE,
     role_id UUID NOT NULL REFERENCES roles(id),
+    -- Optional home Geo / Region of the user (Admin -> Users & Roles). Purely
+    -- descriptive; ownership scoping is user_geos / user_accounts, not these.
+    geo_id UUID REFERENCES geos(id),
+    region_id UUID REFERENCES regions(id),
     is_active BOOLEAN NOT NULL,
     password_hash TEXT,
     entra_oid TEXT, -- Entra object ID, bound on first Entra sign-in (AUTH_TYPE=entra)
@@ -33,6 +37,8 @@ CREATE TABLE users (
 
 CREATE INDEX idx_users_role_id ON users(role_id);
 CREATE INDEX idx_users_is_active ON users(is_active);
+CREATE INDEX idx_users_geo_id ON users(geo_id);
+CREATE INDEX idx_users_region_id ON users(region_id);
 CREATE UNIQUE INDEX idx_users_entra_oid ON users(entra_oid) WHERE entra_oid IS NOT NULL;
 
 CREATE TRIGGER trg_users_updated_at BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION set_updated_at();

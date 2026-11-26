@@ -104,10 +104,14 @@ export function OverviewSection({
   scope,
   scopeId,
   periodId,
+  strip,
 }: {
   scope: ReviewScope;
   scopeId: string;
   periodId: string;
+  // Shown first, right under the heading (account dashboard row when the
+  // report was opened from a risk dashboard).
+  strip?: ReactNode;
 }) {
   const { data: project } = useProject(scope === "project" ? scopeId : null);
   const { data: accounts } = useAccounts();
@@ -135,6 +139,8 @@ export function OverviewSection({
         <BarChart3 className="size-5 text-[#1a6fc4]" />
         {OVERVIEW_HEADING[scope]}
       </h2>
+
+      {strip}
 
       {detailsLabel ? (
         <div className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">

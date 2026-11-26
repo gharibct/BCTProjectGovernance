@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
+  Activity,
   Briefcase,
   Building2,
   ChartColumn,
@@ -18,6 +19,11 @@ import {
   FolderOpen,
   Globe,
   HeartPulse,
+  IdCard,
+  CalendarRange,
+  FileSpreadsheet,
+  FolderKanban,
+  Network,
   LayoutGrid,
   ListChecks,
   LogIn,
@@ -82,6 +88,15 @@ const SECTION_HEADER_COLORS: Record<string, string> = {
   "Approvals & Assignments": "bg-[#14B8A6]",
   "DE & Actions": "bg-[#3B8DE3]",
   "Project Configuration": "bg-[#14B8A6]",
+  Dashboards: "bg-[#3B8DE3]",
+  "Geo/ Account/ Project Health": "bg-[#3B8DE3]",
+  "Delivery Excellence": "bg-[#14B8A6]",
+  // Admin
+  "Users & Access": "bg-[#14B8A6]",
+  "Organisation Setup": "bg-[#14B8A6]",
+  "Reference Data": "bg-[#14B8A6]",
+  "Bulk Operations": "bg-[#14B8A6]",
+  Integrations: "bg-[#3B8DE3]",
 };
 const sectionHeaderHoverClass = "hover:brightness-110";
 
@@ -390,7 +405,18 @@ type SidebarCtx = {
 // Update Project Status Report (Weekly) / Update Project Performance Report (Monthly). Both
 // live under /project-reporting/:projectId; which one is active comes from the
 // hub route itself, else from the open period's type (?period=).
-function ReportingLink({ kind, ctx }: { kind: "delivery" | "performance"; ctx: SidebarCtx }) {
+// `asProjectPerformance`: the "Project Performance Dashboard" menu entry, which opens
+// the same Update Project Performance Report flow (/select-project/performance-reporting
+// → the performance calendar, where new reports are created) under its own label/icon.
+function ReportingLink({
+  kind,
+  ctx,
+  asProjectPerformance = false,
+}: {
+  kind: "delivery" | "performance";
+  ctx: SidebarCtx;
+  asProjectPerformance?: boolean;
+}) {
   const period = useSearchParams().get("period");
   const { data: periods = [] } = useReportingPeriods();
   const type = periods.find((p) => p.id === period)?.period_type;
@@ -404,11 +430,16 @@ function ReportingLink({ kind, ctx }: { kind: "delivery" | "performance"; ctx: S
   return (
     <SimpleLink
       href={selectProjectHref(target)}
-      icon={kind === "delivery" ? FolderOpen : FileBarChart2}
-      label={ctx.labelFor(target, kind === "delivery" ? "Update Project Status Report" : "Update Project Performance Report")}
+      icon={asProjectPerformance ? ChartColumn : kind === "delivery" ? FolderOpen : FileBarChart2}
+      label={
+        asProjectPerformance
+          ? ctx.labelFor("project-performance", "Project Performance Dashboard")
+          : ctx.labelFor(target, kind === "delivery" ? "Update Project Status Report" : "Update Project Performance Report")
+      }
       active={
         (ctx.isProjectReporting && (openKind === kind || (openKind === null && kind === "delivery"))) ||
-        ctx.pathname === selectProjectHref(target)
+        ctx.pathname === selectProjectHref(target) ||
+        (asProjectPerformance && ctx.isProjectPerformance)
       }
       bold={ctx.bold}
     />
@@ -815,6 +846,60 @@ const MENU_ITEMS: Record<MenuEntryId, (ctx: SidebarCtx) => React.ReactNode> = {
       bold={ctx.bold}
     />
   ),
+  "admin-integration-monitor": (ctx) => (
+    <SimpleLink
+      href="/admin/integration-monitor"
+      icon={Activity}
+      label="Integration Monitor"
+      active={ctx.pathname.startsWith("/admin/integration-monitor")}
+      bold={ctx.bold}
+    />
+  ),
+  "admin-employee-master": (ctx) => (
+    <SimpleLink
+      href="/admin/employee-master"
+      icon={IdCard}
+      label="Employee Master"
+      active={ctx.pathname.startsWith("/admin/employee-master")}
+      bold={ctx.bold}
+    />
+  ),
+  "admin-oracle-projects": (ctx) => (
+    <SimpleLink
+      href="/admin/oracle-projects"
+      icon={FolderKanban}
+      label="Project Master"
+      active={ctx.pathname.startsWith("/admin/oracle-projects")}
+      bold={ctx.bold}
+    />
+  ),
+  "admin-oracle-allocations": (ctx) => (
+    <SimpleLink
+      href="/admin/oracle-allocations"
+      icon={Network}
+      label="Project Allocation"
+      active={ctx.pathname.startsWith("/admin/oracle-allocations")}
+      bold={ctx.bold}
+    />
+  ),
+  "admin-oracle-month-allocations": (ctx) => (
+    <SimpleLink
+      href="/admin/oracle-month-allocations"
+      icon={CalendarRange}
+      label="Month Allocation"
+      active={ctx.pathname.startsWith("/admin/oracle-month-allocations")}
+      bold={ctx.bold}
+    />
+  ),
+  "admin-man-month-feed": (ctx) => (
+    <SimpleLink
+      href="/admin/man-month-feed"
+      icon={FileSpreadsheet}
+      label="Man-Month Feed"
+      active={ctx.pathname.startsWith("/admin/man-month-feed")}
+      bold={ctx.bold}
+    />
+  ),
   "admin-exchange-rates": (ctx) => (
     <SimpleLink
       href="/admin/exchange-rates"
@@ -878,20 +963,18 @@ const MENU_ITEMS: Record<MenuEntryId, (ctx: SidebarCtx) => React.ReactNode> = {
       bold={ctx.bold}
     />
   ),
+  // Opens Update Project Performance Report (/select-project/performance-reporting →
+  // the project's performance calendar), so a new report can be created from here.
   "project-performance": (ctx) => (
-    <SimpleLink
-      href={selectProjectHref("project-performance")}
-      icon={ChartColumn}
-      label={ctx.labelFor("project-performance", "Project Performance Dashboard")}
-      active={ctx.isProjectPerformance || ctx.pathname === selectProjectHref("project-performance")}
-      bold={ctx.bold}
-    />
+    <React.Suspense fallback={null}>
+      <ReportingLink kind="performance" ctx={ctx} asProjectPerformance />
+    </React.Suspense>
   ),
   actions: (ctx) => (
     <SimpleLink
       href="/actions"
       icon={ListChecks}
-      label={ctx.labelFor("actions", "Actions")}
+      label={ctx.labelFor("actions", "Actions Tracking")}
       active={ctx.pathname.startsWith("/actions")}
       bold={ctx.bold}
     />
@@ -950,6 +1033,15 @@ const SECTION_ICONS: Record<string, React.ElementType> = {
   "Approvals & Assignments": CheckCircle2,
   "DE & Actions": FileSearch,
   "Project Configuration": Wrench,
+  Dashboards: ChartColumn,
+  "Geo/ Account/ Project Health": TriangleAlert,
+  "Delivery Excellence": ShieldCheck,
+  // Admin
+  "Users & Access": UserCog,
+  "Organisation Setup": Building2,
+  "Reference Data": SlidersHorizontal,
+  "Bulk Operations": CopyPlus,
+  Integrations: Plug,
 };
 
 export function AppSidebar() {
@@ -1070,6 +1162,21 @@ export function AppSidebar() {
     "de-account-allocation": pathname.startsWith("/de-account-allocation"),
     "de-bulk-copy": pathname.startsWith("/de-bulk-copy"),
     "pm-findings": pathname.startsWith("/pm-findings"),
+    // Admin: open the group holding the current screen.
+    "admin-users-roles": pathname.startsWith("/admin/users"),
+    "admin-integrations": pathname.startsWith("/admin/accounts") || pathname.startsWith("/admin/geos"),
+    "admin-regions": pathname.startsWith("/admin/regions"),
+    "admin-reporting-periods": pathname.startsWith("/admin/reporting-periods"),
+    "admin-exchange-rates": pathname.startsWith("/admin/exchange-rates"),
+    "admin-bulk-projects": pathname.startsWith("/admin/projects/bulk"),
+    "admin-bulk-status-projects": pathname.startsWith("/admin/delivery-status/projects"),
+    "admin-bulk-status-accounts": pathname.startsWith("/admin/delivery-status/accounts"),
+    "admin-integration-monitor": pathname.startsWith("/admin/integration-monitor"),
+    "admin-employee-master": pathname.startsWith("/admin/employee-master"),
+    "admin-oracle-projects": pathname.startsWith("/admin/oracle-projects"),
+    "admin-oracle-allocations": pathname.startsWith("/admin/oracle-allocations"),
+    "admin-oracle-month-allocations": pathname.startsWith("/admin/oracle-month-allocations"),
+    "admin-man-month-feed": pathname.startsWith("/admin/man-month-feed"),
   };
 
   const ctx: SidebarCtx = {

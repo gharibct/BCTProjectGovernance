@@ -103,8 +103,13 @@ async def test_high_risks_is_cxo_and_geo_head_only(client, override_auth):
 
 
 async def test_delivery_and_project_health_grids_are_not_open_to_pm_or_team_member(client, override_auth):
-    for path in ("delivery-health", "project-health-grid"):
-        for role in (RoleCode.PROJECT_MANAGER, RoleCode.TEAM_MEMBER):
+    # The Project Health grid is open to Project Managers (scoped to their own
+    # projects); the account-level Delivery Health grid is not.
+    for path, roles in (
+        ("delivery-health", (RoleCode.PROJECT_MANAGER, RoleCode.TEAM_MEMBER)),
+        ("project-health-grid", (RoleCode.TEAM_MEMBER,)),
+    ):
+        for role in roles:
             response = await client.get(f"/api/v1/dashboard/{path}", headers=override_auth(role))
             assert response.status_code == 403, (path, role)
         assert (await client.get(f"/api/v1/dashboard/{path}")).status_code == 401
@@ -699,7 +704,9 @@ async def test_account_qbr_summary_for_selected_quarter(session_factory):
 
         items, total = await dashboard_service.list_customer_account_reports_for_health(session, ids, 0, 10, today=today)
         assert total == 5
-        assert [r.status for r in items] == ["Not Planned", "Not Planned", "Initiated", "Scheduled", "Conducted"]
+        # Geo / Region / Account name ascending (no Geo/Region here: by name).
+        assert [r.account_name for r in items] == ["Conducted", "Initiated", "LastQuarter", "NotPlanned", "Scheduled"]
+        assert [r.status for r in items] == ["Conducted", "Initiated", "Not Planned", "Not Planned", "Scheduled"]
         assert summary.previous_quarter_labels == ["Oct-Dec 2025", "Jan-Mar 2026", "Apr-Jun 2026"]
         assert summary.next_quarter_label == "Oct-Dec 2026"
         by_name = {r.account_name: r for r in items}

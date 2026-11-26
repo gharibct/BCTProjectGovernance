@@ -58,6 +58,9 @@ export type User = {
   full_name: string;
   email: string;
   role_id: string;
+  // Optional home Geo / Region (Admin -> Users & Roles).
+  geo_id?: string | null;
+  region_id?: string | null;
   is_active: boolean;
   // True when a local password is on file (AUTH_TYPE=password). Absent on
   // endpoints that predate the field.

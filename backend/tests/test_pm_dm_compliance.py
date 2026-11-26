@@ -139,3 +139,64 @@ async def test_no_weeks_yet_gives_an_empty_report():
 async def test_no_period_gives_empty_report():
     out = await svc.pm_dm_compliance(None, DashboardFilters(), None, today=TODAY)
     assert out.period is None and out.rows == []
+
+
+# --- monthly view -------------------------------------------------------------
+
+MONTH_WEEKS = [_week(date(2026, 9, 25)), _week(date(2026, 10, 9)), _week(date(2026, 10, 16)), _week(date(2026, 11, 6))]
+
+
+def _filed(project_id, week):
+    return SimpleNamespace(
+        project_id=project_id, period_id=week.id, status=ReportStatus.SUBMITTED,
+        submitted_at=datetime(2026, week.end_date.month, week.end_date.day, 9, tzinfo=timezone.utc),
+        updated_at=datetime(2026, week.end_date.month, week.end_date.day, 9, tzinfo=timezone.utc),
+    )
+
+
+async def test_monthly_view_shows_the_completed_weeks_of_the_month():
+    pm, p1 = uuid4(), uuid4()
+    oct9, oct16 = MONTH_WEEKS[1], MONTH_WEEKS[2]
+    db = _DB(
+        weeks=[oct9, oct16],  # the query returns only the selected month's weeks
+        projects=[(p1, pm, date(2026, 1, 1))],
+        proxies=[], accounts=[], user_accounts=[],
+        project_reports=[_filed(p1, oct9)],  # oct16 missing
+        account_reports=[],
+        names=[(pm, "Pat PM")],
+    )
+
+    out = await svc.pm_dm_compliance_monthly(db, DashboardFilters(), date(2026, 10, 1), today=TODAY)
+
+    assert out.view == "month"
+    assert [(w.period_id, w.end_date) for w in out.weeks] == [(oct9.id, oct9.end_date), (oct16.id, oct16.end_date)]
+    assert out.period.label == "Oct 2026" and out.period.id is None and out.period.end_date == oct16.end_date
+    pat = out.rows[0]
+    assert [(c.expected, c.submitted) for c in pat.weeks] == [(1, 1), (1, 0)]
+    assert (pat.weeks_fully_submitted, pat.weeks_owed) == (1, 2)
+
+
+async def test_completed_months_lists_each_month_once_newest_first():
+    class _Ends:
+        async def execute(self, stmt):
+            return _Result([date(2026, 11, 6), date(2026, 10, 30), date(2026, 10, 23), date(2026, 9, 25)])
+
+    months = await svc.completed_months(_Ends(), today=TODAY)
+    assert [(m.key, m.label) for m in months] == [("2026-11", "Nov 2026"), ("2026-10", "Oct 2026"), ("2026-09", "Sep 2026")]
+    assert months[0].end_date == date(2026, 11, 30)
+
+
+async def test_monthly_view_without_a_month_is_empty():
+    out = await svc.pm_dm_compliance_monthly(None, DashboardFilters(), None, today=TODAY)
+    assert out.view == "month" and out.period is None and out.weeks == []
+
+
+async def test_completed_months_stops_at_six():
+    ends = [date(2026, m, 20) for m in range(11, 2, -1)]  # Nov .. Mar = 9 months
+
+    class _Ends:
+        async def execute(self, stmt):
+            return _Result(ends)
+
+    months = await svc.completed_months(_Ends(), today=TODAY)
+    assert [m.key for m in months] == ["2026-11", "2026-10", "2026-09", "2026-08", "2026-07", "2026-06"]

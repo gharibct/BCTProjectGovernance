@@ -33,6 +33,19 @@ class Settings(BaseSettings):
     sharepoint_host: str = "bahwancybertek.sharepoint.com"
     sharepoint_site: str = "BCT_Finance"
 
+    # Oracle man-month CSV on the BCT FTP server, fetched by the cron job
+    # (scripts/cron_import_man_month.sh -> scripts.import_man_month --from-ftp).
+    # FTPS (explicit TLS on port 21). Keep the credentials in backend/.env only.
+    man_month_ftp_host: str = ""
+    man_month_ftp_port: int = 21
+    man_month_ftp_user: str = ""
+    man_month_ftp_password: str = ""
+    man_month_ftp_file: str = "BCTGovOne_intg.csv"  # path on the server, relative to the login folder
+    man_month_ftp_timeout_seconds: int = 60
+    # Verify the server's TLS certificate and host name. Turn off only if the
+    # server's certificate can't be validated (the connection is still encrypted).
+    man_month_ftp_verify_tls: bool = True
+
     # Only required when auth_type=entra.
     entra_tenant_id: str = ""
     entra_client_id: str = ""

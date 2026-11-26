@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { trailParams } from "@/lib/report-links";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Send } from "lucide-react";
@@ -70,6 +71,7 @@ export function ReportProgressRail({
   const statusHref = (id?: string) =>
     `${statusPath}?${new URLSearchParams({
       ...(periodId ? { period: periodId } : {}),
+      ...trailParams(searchParams),
       ...(id ? { section: id } : {}),
     })}`;
 
@@ -98,7 +100,10 @@ export function ReportProgressRail({
     setActiveId(id);
   };
 
-  const submitHref = periodId ? `${submitPath}?period=${periodId}` : submitPath;
+  // Keeps the dashboard trail (?back= / ?via=) so Preview & Submit's breadcrumb
+  // still returns to the dashboard the report was opened from.
+  const submitQuery = new URLSearchParams({ ...(periodId ? { period: periodId } : {}), ...trailParams(searchParams) }).toString();
+  const submitHref = submitQuery ? `${submitPath}?${submitQuery}` : submitPath;
 
   const row = (item: ReportProgressItem, opts?: { indent?: boolean }) => (
     <button

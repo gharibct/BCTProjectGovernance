@@ -38,6 +38,7 @@ from app.schemas.dashboard import (
     OpenNcListResponse,
     OpportunityRow,
     PaymentMilestoneRow,
+    PmDmComplianceMonth,
     PmDmComplianceResponse,
     PmoDashboardSummary,
     ProjectHealthCardSummary,
@@ -789,6 +790,16 @@ async def get_pm_dm_compliance_periods(db: AsyncSession = Depends(get_db)):
     ]
 
 
+# Monthly view's period combo: months with at least one completed week, newest first.
+@router.get(
+    "/pm-dm-compliance/months",
+    response_model=list[PmDmComplianceMonth],
+    dependencies=[Depends(require_role(*_PM_DM_COMPLIANCE_ROLES))],
+)
+async def get_pm_dm_compliance_months(db: AsyncSession = Depends(get_db)):
+    return await pm_dm_compliance_service.completed_months(db)
+
+
 # CXO / Delivery Excellence / Admin see everyone; a Geo Head only their geos' projects and accounts.
 @router.get(
     "/pm-dm-compliance",
@@ -796,7 +807,11 @@ async def get_pm_dm_compliance_periods(db: AsyncSession = Depends(get_db)):
     dependencies=[Depends(require_role(*_PM_DM_COMPLIANCE_ROLES))],
 )
 async def get_pm_dm_compliance(
-    period_id: UUID | None = Query(default=None),
+    view: Literal["week", "month"] = Query(default="week"),
+    period_id: UUID | None = Query(default=None, description="Weekly view: the selected completed week."),
+    month: str | None = Query(
+        default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="Monthly view: YYYY-MM; omit for the latest."
+    ),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -805,6 +820,16 @@ async def get_pm_dm_compliance(
     if role == RoleCode.GEO_HEAD:
         owned = (await db.execute(select(UserGeo.geo_id).where(UserGeo.user_id == current_user.id))).scalars().all()
         filters = replace(filters, geo_ids=list(owned))
+
+    if view == "month":
+        if month is not None:
+            selected_month = date(int(month[:4]), int(month[5:7]), 1)
+            if selected_month > date.today():
+                raise HTTPException(status_code=400, detail="That month has not started yet.")
+        else:
+            months = await pm_dm_compliance_service.completed_months(db)
+            selected_month = months[0].start_date if months else None
+        return await pm_dm_compliance_service.pm_dm_compliance_monthly(db, filters, selected_month)
 
     if period_id is not None:
         month = await db.get(ReportingPeriod, period_id)
@@ -820,15 +845,16 @@ async def get_pm_dm_compliance(
     return await pm_dm_compliance_service.pm_dm_compliance(db, filters, month)
 
 
-# Project Health Dashboard (CXO / Geo Head / Delivery Manager): the Delivery
-# Health grid at project level, filterable by Project Manager. Same scoping.
+# Project Health Dashboard (CXO / Geo Head / Delivery Manager / Project Manager): the
+# Delivery Health grid at project level, filterable by Project Manager. Same scoping;
+# a Project Manager only sees the projects they manage (primary or proxy).
 @router.get(
     "/project-health-grid",
     response_model=ProjectHealthDashboardResponse,
     dependencies=[
         Depends(require_role(
             RoleCode.CXO, RoleCode.PMO, RoleCode.GEO_HEAD, RoleCode.ACCOUNT_MANAGER,
-            RoleCode.DELIVERY_EXCELLENCE, RoleCode.ADMIN,
+            RoleCode.PROJECT_MANAGER, RoleCode.DELIVERY_EXCELLENCE, RoleCode.ADMIN,
         ))
     ],
 )
@@ -861,6 +887,8 @@ async def get_project_health_grid(
         if account_id is not None and account_id not in owned_accounts:
             raise HTTPException(status_code=403, detail="You do not have access to this account.")
         filters = replace(filters, account_ids=owned_accounts)
+    elif role == RoleCode.PROJECT_MANAGER:
+        filters = replace(filters, project_manager_id=current_user.id)
     week = await _weekly_period_or_current(db, period_id)
     if week is None:
         raise HTTPException(status_code=404, detail="No reporting period found.")
@@ -914,7 +942,7 @@ async def get_delivery_health(
     if week is None:
         raise HTTPException(status_code=404, detail="No reporting period found.")
     return await dashboard_service.high_risk_accounts(
-        db, filters, week.id, overall, include_green=True, delivery_manager_id=delivery_manager_id
+        db, filters, week.id, overall, include_green=True, delivery_manager_id=delivery_manager_id, sort_by_name=True
     )
 
 

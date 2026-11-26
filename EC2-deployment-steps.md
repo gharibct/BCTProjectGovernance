@@ -295,3 +295,5 @@ pg_restore -h 192.168.1.175 -U postgres -d project_governance_09oct26 --no-owner
 
 ssh gov-live-ec2   
 ssh bastion
+
+git push origin left-menu-changes   

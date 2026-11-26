@@ -11,7 +11,7 @@ import { ButtonSpinner, Field, Segmented } from "@/components/forms/form-primiti
 import { StatusBadge } from "@/components/forms/status-badge";
 import { ResourcePicker } from "@/components/forms/resource-picker";
 import { useUsersByIds, type User } from "@/lib/api/reference-data";
-import { canCreateAction, canTransitionAction } from "@/lib/api/action-permissions";
+import { canEditAction, canTransitionAction } from "@/lib/api/action-permissions";
 import {
   ACTION_PRIORITY_LABEL,
   ACTION_TRIGGERED_FROM_OPTIONS,
@@ -138,7 +138,7 @@ export function ActionDetailView({
       <div className="p-6">
         <button type="button" onClick={onBack} className="flex items-center gap-1.5 text-sm font-semibold text-[#1a6fc4]">
           <ArrowLeft className="size-4" />
-          Back to Actions
+          Back to Actions Tracking
         </button>
         <p className="mt-6 text-sm text-slate-400">Loading…</p>
       </div>
@@ -146,7 +146,7 @@ export function ActionDetailView({
   }
 
   const typedAction: Action = action;
-  const canEdit = canCreateAction(level, effectiveRole);
+  const canEdit = canEditAction(level, effectiveRole);
   const canTransition = canTransitionAction(level, typedAction, user?.id, effectiveRole);
   const isOpenOrInProgress = action.status === "OPEN" || action.status === "IN_PROGRESS";
 
@@ -189,7 +189,7 @@ export function ActionDetailView({
     <div className="flex flex-col gap-5 p-6">
       <button type="button" onClick={onBack} className="flex items-center gap-1.5 text-sm font-semibold text-[#1a6fc4]">
         <ArrowLeft className="size-4" />
-        Back to Actions
+        Back to Actions Tracking
       </button>
 
       <div className="flex flex-wrap items-center gap-2">

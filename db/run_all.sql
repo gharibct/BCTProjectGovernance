@@ -63,3 +63,4 @@
 \ir tables/58_project_activity_restrictions.sql
 \ir tables/59_de_account_audits.sql
 \ir tables/60_status_report_history.sql
+\ir tables/61_integration_runs.sql

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 
 import { CustomerCommunicationsView } from "@/components/customer-communications/customer-communications-view";
 
@@ -7,5 +8,10 @@ export const metadata: Metadata = {
 };
 
 export default function AccountCustomerCommunicationsPage() {
-  return <CustomerCommunicationsView />;
+  // useSearchParams (mode / from) needs a Suspense boundary.
+  return (
+    <Suspense fallback={null}>
+      <CustomerCommunicationsView />
+    </Suspense>
+  );
 }

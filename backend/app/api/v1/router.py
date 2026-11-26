@@ -29,6 +29,9 @@ from app.api.v1.endpoints import (
     geo_rollup,
     health_declarations,
     integrations,
+    integration_runs,
+    oracle_data,
+    oracle_employees,
     measurement,
     project_activity_restrictions,
     reporting_period_admin,
@@ -37,6 +40,7 @@ from app.api.v1.endpoints import (
     notifications,
     pending_approvals,
     pm_findings,
+    pm_onboarding,
     project_creation_requests,
     project_owned_reference,
     project_performance,
@@ -65,6 +69,7 @@ api_router.include_router(project_owned_reference.router)
 api_router.include_router(users.router)
 api_router.include_router(projects.router)
 api_router.include_router(project_creation_requests.router)
+api_router.include_router(pm_onboarding.router)
 api_router.include_router(ai_suggestions.router)
 api_router.include_router(ai_row_suggestions.router)
 api_router.include_router(documents.router)
@@ -98,6 +103,9 @@ api_router.include_router(de_approval.router)
 api_router.include_router(reassignment.router)
 api_router.include_router(data_integrity.router)
 api_router.include_router(integrations.router)
+api_router.include_router(integration_runs.router)
+api_router.include_router(oracle_employees.router)
+api_router.include_router(oracle_data.router)
 api_router.include_router(audit.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(regional_status.account_status_router)

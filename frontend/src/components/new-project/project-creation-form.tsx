@@ -3,7 +3,7 @@
 import { StickyActionBar } from "@/components/forms/sticky-action-bar";
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { Building2, Database, IdCard, Trash2, UserRound } from "lucide-react";
+import { Building2, Database, IdCard, Trash2, UserPlus, UserRound } from "lucide-react";
 
 import {
   AutoBadge,
@@ -15,6 +15,7 @@ import {
 } from "@/components/forms/form-primitives";
 import { RegisterTable } from "@/components/forms/register-table";
 import { EmployeePicker } from "@/components/forms/employee-picker";
+import { NewPmDialog } from "@/components/new-project/new-pm-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -76,6 +77,7 @@ export function ProjectCreationForm() {
 
   const [projectManagerId, setProjectManagerId] = React.useState<string | null>(null);
   const [projectManagerError, setProjectManagerError] = React.useState<string | null>(null);
+  const [newPmOpen, setNewPmOpen] = React.useState(false);
 
   // Project profile — same Org / GEO / Region / Account controls as the charter.
   const [organizationId, setOrganizationId] = React.useState<string | null>(null);
@@ -288,7 +290,16 @@ export function ProjectCreationForm() {
         </div>
       </SectionCard>
 
-      <SectionCard icon={UserRound} title="Project Manager">
+      <SectionCard
+        icon={UserRound}
+        title="Project Manager"
+        aside={
+          <Button type="button" variant="secondary" onClick={() => setNewPmOpen(true)}>
+            <UserPlus className="size-4" />
+            New Project Manager
+          </Button>
+        }
+      >
         <Field
           label="Project Manager"
           htmlFor="project-manager"
@@ -307,6 +318,15 @@ export function ProjectCreationForm() {
             searchPlaceholder="Search Project Managers…"
           />
         </Field>
+        <NewPmDialog
+          open={newPmOpen}
+          onOpenChange={setNewPmOpen}
+          onSelected={(user) => {
+            setProjectManagerId(user.id);
+            setProjectManagerError(null);
+            showSuccess(`${user.full_name} selected as Project Manager`);
+          }}
+        />
       </SectionCard>
 
       <SectionCard icon={Database} title="Add Oracle Project">

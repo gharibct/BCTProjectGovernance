@@ -1,4 +1,4 @@
-"""Load the Oracle "BCT Man Month Report" workbook.
+"""Load the Oracle "BCT Man Month Report" - the .xlsx report or the CSV feed on the BCT FTP server.
 
 One month is captured per load: the month *before* the load date, taken from
 the matching APR..MAR column ("Aug-26" when run in September 2026). Every
@@ -11,19 +11,27 @@ from those rows:
   when a row later drops out of the report;
 * `oracle_project_month_allocation` - the target month's man-month of each allocation.
 
-`parse_workbook` is pure (file in, rows out) and `load_man_month` does all the
+The two sources differ in layout (see FIELD_ALIASES): the .xlsx has a column per
+month (APR..MAR) holding each row's man-month; the FTP CSV has none, so the
+month's value is calculated from the allocation % and dates (`prorated_man_month`).
+
+`parse_file` / `parse_workbook` / `parse_csv` are pure (file in, rows out) and `load_man_month` does all the
 writes without committing, so the caller decides between commit and rollback
 (the CLI's dry run rolls back).
 """
 
 from __future__ import annotations
 
+import csv
+import io
+import re
 import uuid
+from calendar import monthrange
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -41,75 +49,73 @@ from app.models.oracle_man_month import (
 )
 from app.services.oracle_project_profile import load_active_regions, match_region
 
-SOURCE_NAME = "BCT_MAN_MONTH"
+SOURCE_NAME = "BCT_MAN_MONTH"  # the .xlsx report, loaded by hand
+FTP_SOURCE_NAME = "BCT_MAN_MONTH_FTP"  # the CSV fetched from the BCT FTP server (scripts/import_man_month.py --from-ftp)
+
+# How the man-month value of a row was obtained (integration_load_run.man_month_basis).
+BASIS_REPORTED = "REPORTED"  # read from the file's month column (APR..MAR)
+BASIS_CALCULATED = "CALCULATED"  # no month column: percentage x share of the month's days allocated
 
 # Fixed English abbreviations (not locale-dependent): index = month number - 1.
 MONTH_ABBR = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
-# Header (lower-cased) -> row attribute, for the columns copied as-is.
-_TEXT_HEADERS = {
-    "employee geo": "employee_geo",
-    "operating unit": "operating_unit",
-    "account": "account_name",
-    "employee number": "employee_number",
-    "name": "name",
-    "employment type": "employment_type",
-    "designation": "designation",
-    "grade": "grade",
-    "department": "department",
-    "location": "location",
-    "project number": "project_number",
-    "project name": "project_name",
-    "project type": "project_type",
-    "project ou": "project_ou",
-    "project geo": "project_geo",
-    "project sbu code": "project_sbu_code",
-    "project sbu name": "project_sbu_name",
-    "project practice": "project_practice",
-    "role": "role",
+# Field -> accepted column headers, compared after `_norm_header` (lower case,
+# every run of non-alphanumerics -> one space, so "EMP_GEO" == "Emp Geo").
+# The first alias is the name used in messages. The source layout is expected to
+# change over time: a renamed column only needs its new name added here, and a
+# column no alias knows is not an error - its values are kept per row in
+# integration_man_month.extra_columns.
+FIELD_ALIASES: dict[str, tuple[str, ...]] = {
+    "employee_geo": ("employee geo", "emp geo"),
+    "operating_unit": ("operating unit", "ou"),
+    "account_name": ("account", "customer", "account name", "customer name"),
+    "employee_number": ("employee number", "emp number", "employee no", "emp no"),
+    "name": ("name", "employee name"),
+    "email": ("email address", "email", "email id", "employee email", "official email"),
+    # "EMPLOYEEMENT_TYPE" is how the FTP CSV spells it.
+    "employment_type": ("employment type", "employeement type", "emp type"),
+    "designation": ("designation",),
+    "grade": ("grade",),
+    "department": ("department",),
+    "location": ("location",),
+    "project_number": ("project number", "project no"),
+    "project_name": ("project name",),
+    "project_type": ("project type",),
+    "project_ou": ("project ou",),
+    "project_geo": ("project geo",),
+    "project_sbu_code": ("project sbu code",),
+    "project_sbu_name": ("project sbu name", "project sbu"),
+    "project_practice": ("project practice",),
+    "role": ("role",),
+    "doj": ("doj", "date of joining"),
+    "termination_date": ("termination date", "lwd", "last working day"),
+    "project_start_date": ("project start date",),
+    "project_end_date": ("project end date",),
+    "allocation_start_date": ("allocation start date",),
+    "allocation_end_date": ("allocation end date",),
+    "percentage_allocation": ("percentage allocation", "allocation percentage"),
 }
-_DATE_HEADERS = {
-    "doj": "doj",
-    "termination date": "termination_date",
-    "project start date": "project_start_date",
-    "project end date": "project_end_date",
-    "allocation start date": "allocation_start_date",
-    "allocation end date": "allocation_end_date",
-}
-_DECIMAL_HEADERS = {"percentage allocation": "percentage_allocation"}
-
-# Columns the file must have (every column in integration/ColumnsRequired.xlsx).
-# Role is captured when present but not required: it isn't part of any derived table.
-_REQUIRED_HEADERS = (
-    "employee geo",
-    "operating unit",
-    "account",
-    "employee number",
-    "name",
-    "employment type",
-    "designation",
-    "grade",
-    "department",
-    "doj",
-    "termination date",
-    "location",
-    "project number",
-    "project name",
-    "project type",
-    "project ou",
-    "project geo",
-    "project start date",
-    "project end date",
-    "project sbu code",
-    "project sbu name",
-    "project practice",
-    "percentage allocation",
-    "allocation start date",
-    "allocation end date",
+_DATE_FIELDS = frozenset(
+    ("doj", "termination_date", "project_start_date", "project_end_date", "allocation_start_date", "allocation_end_date")
 )
+_DECIMAL_FIELDS = frozenset(("percentage_allocation",))
+_TEXT_FIELDS = tuple(f for f in FIELD_ALIASES if f not in _DATE_FIELDS | _DECIMAL_FIELDS)
+
+# A row can't be placed without these; a file lacking one of the columns is rejected.
+_KEY_FIELDS = ("employee_number", "project_number", "project_name")
+# Columns the file must have: the keys plus the allocation start date (part of an
+# allocation's identity). Any other known column may be absent - it's reported
+# and left blank, and a blank never overwrites a stored value. The man-month
+# needs either the target month's column or `percentage_allocation`.
+_REQUIRED_FIELDS = (*_KEY_FIELDS, "allocation_start_date")
+
+# Day-first text dates as Oracle exports them ("16-09-24", "01-APR-26"); ISO dates
+# and real Excel dates are handled before these are tried.
+_DATE_FORMATS = ("%d-%m-%y", "%d-%m-%Y", "%d/%m/%y", "%d/%m/%Y", "%d.%m.%Y", "%d-%b-%y", "%d-%b-%Y", "%d %b %Y")
 
 EMPLOYEE_ATTRS = (
     "name",
+    "email",
     "employment_type",
     "designation",
     "grade",
@@ -142,6 +148,10 @@ class TargetMonth:
     month_start: date  # 2026-08-01
     column: str  # "AUG" — the workbook column holding this month's values
     label: str  # "Aug-26"
+
+    @property
+    def month_end(self) -> date:
+        return self.month_start.replace(day=monthrange(self.month_start.year, self.month_start.month)[1])
 
 
 def resolve_target_month(today: date, month_name: str | None = None) -> TargetMonth:
@@ -176,6 +186,7 @@ class ManMonthRow:
     project_name: str
     man_month: Decimal | None = None
     name: str | None = None
+    email: str | None = None
     employment_type: str | None = None
     designation: str | None = None
     grade: str | None = None
@@ -198,6 +209,9 @@ class ManMonthRow:
     percentage_allocation: Decimal | None = None
     allocation_start_date: date | None = None
     allocation_end_date: date | None = None
+    # Columns of the file no FIELD_ALIASES entry knows: original header -> text value
+    # (blank values left out). None when there are none.
+    extra: dict[str, str] | None = None
 
 
 @dataclass
@@ -207,10 +221,19 @@ class ParseResult:
     rows_read: int = 0
     skipped: list[str] = field(default_factory=list)  # human-readable reasons
     warnings: list[str] = field(default_factory=list)
+    man_month_basis: str = BASIS_REPORTED
+    # Known columns the file doesn't have (left blank) and file columns kept only
+    # in extra_columns - both shown in the run report so a layout change is noticed.
+    missing_columns: list[str] = field(default_factory=list)
+    unmapped_columns: list[str] = field(default_factory=list)
 
 
 class ManMonthFileError(Exception):
-    """The workbook can't be used (unreadable, or a required column is missing)."""
+    """The file can't be used (unreadable, or a required column is missing)."""
+
+
+def _norm_header(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(value).lower()).strip()
 
 
 def _clean_text(value: Any) -> str | None:
@@ -232,102 +255,218 @@ def _clean_date(value: Any) -> date | None:
     text = str(value).strip()
     if not text:
         return None
-    try:
-        return date.fromisoformat(text[:10])
-    except ValueError:
-        raise ValueError(f"not a date: {value!r}") from None
+    if re.match(r"^\d{4}-\d{2}-\d{2}", text):
+        try:
+            return date.fromisoformat(text[:10])
+        except ValueError:
+            raise ValueError(f"not a date: {value!r}") from None
+    day_part = text.split()[0] if re.match(r"^\d{1,2}[-/.]", text) else text  # drop a trailing time
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(day_part, fmt).date()
+        except ValueError:
+            continue
+    raise ValueError(f"not a date: {value!r}")
 
 
 def _clean_decimal(value: Any, places: str) -> Decimal | None:
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
+    text = str(value).strip().rstrip("%").strip()
     try:
-        return Decimal(str(value).strip()).quantize(Decimal(places))
+        return Decimal(text).quantize(Decimal(places))
     except InvalidOperation:
         raise ValueError(f"not a number: {value!r}") from None
 
 
+def prorated_man_month(
+    percentage: Decimal | None, start: date | None, end: date | None, month: TargetMonth
+) -> Decimal | None:
+    """Man-month of an allocation in `month` when the source gives no month value:
+    percentage / 100 x (days of the month inside the allocation / days in the month),
+    to 2 decimals. Matches the Oracle report's own monthly figures (checked against
+    the BCT Man Month Report: 98% of cells equal, the rest re-dated allocations).
+    None when the allocation doesn't touch the month or a value is missing.
+    """
+    if percentage is None or start is None:
+        return None
+    first = max(start, month.month_start)
+    last = min(end or month.month_end, month.month_end)
+    if first > last:
+        return None
+    share = Decimal((last - first).days + 1) / Decimal(month.month_end.day)
+    return (percentage / Decimal(100) * share).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+@dataclass
+class _Columns:
+    fields: dict[str, int]  # field -> column index
+    month_ix: int | None
+    extra: list[tuple[int, str]]  # (column index, original header) of unknown columns
+
+
+def _resolve_columns(header_row: tuple, month: TargetMonth, result: ParseResult) -> _Columns:
+    by_header: dict[str, int] = {}
+    original: dict[int, str] = {}
+    for i, h in enumerate(header_row):
+        if h is None or not str(h).strip():
+            continue
+        by_header.setdefault(_norm_header(h), i)  # a repeated header: the first one wins
+        original[i] = str(h).strip()
+
+    fields: dict[str, int] = {}
+    for attr, aliases in FIELD_ALIASES.items():
+        ix = next((by_header[a] for a in aliases if a in by_header), None)
+        if ix is not None:
+            fields[attr] = ix
+
+    missing_required = [FIELD_ALIASES[f][0] for f in _REQUIRED_FIELDS if f not in fields]
+    yy = f"{month.month_start.year % 100:02d}"
+    month_key = month.column.lower()
+    month_ix = next((by_header[k] for k in (month_key, f"{month_key} {yy}") if k in by_header), None)
+    if month_ix is None and "percentage_allocation" not in fields:
+        missing_required.append(f"{month_key} (or percentage allocation, to calculate it)")
+    if missing_required:
+        raise ManMonthFileError(f"Missing column(s) in the file: {', '.join(missing_required)}")
+
+    result.man_month_basis = BASIS_REPORTED if month_ix is not None else BASIS_CALCULATED
+    result.missing_columns = [FIELD_ALIASES[f][0] for f in FIELD_ALIASES if f not in fields]
+
+    month_headers = {m.lower() for m in MONTH_ABBR}
+    used = set(fields.values()) | ({month_ix} if month_ix is not None else set())
+    extra = [
+        (i, name)
+        for i, name in original.items()
+        if i not in used and _norm_header(name).split(" ")[0] not in month_headers
+    ]
+    result.unmapped_columns = [name for _, name in extra]
+    return _Columns(fields=fields, month_ix=month_ix, extra=extra)
+
+
+def _parse_rows(header_row: tuple | None, rows: Iterable[tuple], month: TargetMonth) -> ParseResult:
+    """Shared by the .xlsx and .csv readers: rows are tuples of cell values, the
+    first data row being file row 2."""
+    if header_row is None:
+        raise ManMonthFileError("The file is empty.")
+    result = ParseResult(month=month)
+    cols = _resolve_columns(header_row, month, result)
+    seen: set[tuple] = set()
+    for row_no, raw in enumerate(rows, start=2):
+        if raw is None or not any(c is not None and str(c).strip() for c in raw):
+            continue  # a fully blank row is not a data row
+        result.rows_read += 1
+        if result.man_month_basis == BASIS_CALCULATED:
+            # A calculated value comes from the row alone, so an exact repeat of a
+            # row would count the same allocation twice.
+            fingerprint = tuple(str(c).strip() if c is not None else "" for c in raw)
+            if fingerprint in seen:
+                result.skipped.append(f"row {row_no}: exact duplicate of an earlier row")
+                continue
+            seen.add(fingerprint)
+        parsed = _parse_row(row_no, raw, cols, month, result)
+        if parsed is not None:
+            result.rows.append(parsed)
+    return result
+
+
 def parse_workbook(path: str | Path, today: date, month_name: str | None = None) -> ParseResult:
-    """Read the sheet's rows for the month before `today` (or for `month_name`, e.g. "APR")."""
+    """Read the first sheet of an .xlsx for the month before `today` (or for `month_name`, e.g. "APR")."""
     month = resolve_target_month(today, month_name)
     try:
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     except Exception as exc:  # openpyxl raises a wide range of errors for bad files
         raise ManMonthFileError(f"Couldn't read {path}: {exc}") from exc
-
     try:
         sheet_rows = wb.worksheets[0].iter_rows(values_only=True)
-        header_row = next(sheet_rows, None)
-        if header_row is None:
-            raise ManMonthFileError("The first sheet is empty.")
-        headers = {
-            str(h).strip().lower(): i for i, h in enumerate(header_row) if h is not None and str(h).strip()
-        }
-        missing = [h for h in (*_REQUIRED_HEADERS, month.column.lower()) if h not in headers]
-        if missing:
-            raise ManMonthFileError(f"Missing column(s) in the first sheet: {', '.join(missing)}")
-
-        result = ParseResult(month=month)
-        month_ix = headers[month.column.lower()]
-        for row_no, raw in enumerate(sheet_rows, start=2):
-            if raw is None or not any(c is not None and str(c).strip() for c in raw):
-                continue  # a fully blank row is not a data row
-            result.rows_read += 1
-            parsed = _parse_row(row_no, raw, headers, month_ix, result)
-            if parsed is not None:
-                result.rows.append(parsed)
-        return result
+        return _parse_rows(next(sheet_rows, None), sheet_rows, month)
     finally:
         wb.close()
 
 
-def _cell(raw: tuple, headers: dict[str, int], header: str) -> Any:
-    ix = headers.get(header)
-    return raw[ix] if ix is not None and ix < len(raw) else None
+def parse_csv(path: str | Path, today: date, month_name: str | None = None) -> ParseResult:
+    """Read a delimited text export (the FTP feed) for the month before `today` (or `month_name`).
+
+    UTF-8 (with or without BOM), falling back to Windows-1252; the delimiter is
+    sniffed from , ; tab and |.
+    """
+    month = resolve_target_month(today, month_name)
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as exc:
+        raise ManMonthFileError(f"Couldn't read {path}: {exc}") from exc
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", errors="replace")
+    try:
+        dialect: Any = csv.Sniffer().sniff(text[:20000], delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    reader = csv.reader(io.StringIO(text, newline=""), dialect)
+    return _parse_rows(next(reader, None), (tuple(r) for r in reader), month)
 
 
-def _parse_row(
-    row_no: int, raw: tuple, headers: dict[str, int], month_ix: int, result: ParseResult
-) -> ManMonthRow | None:
-    values: dict[str, Any] = {}
-    for header, attr in _TEXT_HEADERS.items():
-        values[attr] = _clean_text(_cell(raw, headers, header))
+def parse_file(path: str | Path, today: date, month_name: str | None = None) -> ParseResult:
+    """.csv / .txt -> parse_csv, anything else -> parse_workbook."""
+    if Path(path).suffix.lower() in (".csv", ".txt"):
+        return parse_csv(path, today, month_name)
+    return parse_workbook(path, today, month_name)
 
-    for required in ("employee_number", "project_number", "project_name"):
+
+def _parse_row(row_no: int, raw: tuple, cols: _Columns, month: TargetMonth, result: ParseResult) -> ManMonthRow | None:
+    def cell(ix: int | None) -> Any:
+        return raw[ix] if ix is not None and ix < len(raw) else None
+
+    values: dict[str, Any] = {attr: _clean_text(cell(cols.fields.get(attr))) for attr in _TEXT_FIELDS}
+
+    # Emails are matched case-insensitively elsewhere (users.email): store lower case.
+    if values["email"] is not None:
+        values["email"] = values["email"].lower()
+
+    for required in _KEY_FIELDS:
         if values[required] is None:
             result.skipped.append(f"row {row_no}: blank {required.replace('_', ' ')}")
             return None
 
-    # The month value is what the load is for, so an unreadable one drops the row.
-    try:
-        values["man_month"] = _clean_decimal(raw[month_ix] if month_ix < len(raw) else None, "0.0001")
-    except ValueError as exc:
-        result.skipped.append(f"row {row_no}: month value {exc}")
-        return None
-
     # Every other column is descriptive: a bad value is blanked and reported
     # rather than losing an otherwise good row.
-    bad_headers: set[str] = set()
-    for header, attr in _DATE_HEADERS.items():
+    bad: set[str] = set()
+    for attr in sorted(_DATE_FIELDS):
         try:
-            values[attr] = _clean_date(_cell(raw, headers, header))
+            values[attr] = _clean_date(cell(cols.fields.get(attr)))
         except ValueError as exc:
             values[attr] = None
-            bad_headers.add(header)
-            result.warnings.append(f"row {row_no}: {header} {exc} (left blank)")
-    for header, attr in _DECIMAL_HEADERS.items():
+            bad.add(attr)
+            result.warnings.append(f"row {row_no}: {FIELD_ALIASES[attr][0]} {exc} (left blank)")
+    for attr in _DECIMAL_FIELDS:
         try:
-            values[attr] = _clean_decimal(_cell(raw, headers, header), "0.01")
+            values[attr] = _clean_decimal(cell(cols.fields.get(attr)), "0.01")
         except ValueError as exc:
             values[attr] = None
-            result.warnings.append(f"row {row_no}: {header} {exc} (left blank)")
+            bad.add(attr)
+            result.warnings.append(f"row {row_no}: {FIELD_ALIASES[attr][0]} {exc} (left blank)")
+
+    if cols.month_ix is not None:
+        # The month value is what the load is for, so an unreadable one drops the row.
+        try:
+            values["man_month"] = _clean_decimal(cell(cols.month_ix), "0.0001")
+        except ValueError as exc:
+            result.skipped.append(f"row {row_no}: month value {exc}")
+            return None
+    else:
+        values["man_month"] = prorated_man_month(
+            values["percentage_allocation"], values["allocation_start_date"], values["allocation_end_date"], month
+        )
+        if values["percentage_allocation"] is None and "percentage_allocation" not in bad:
+            result.warnings.append(f"row {row_no}: blank percentage allocation (no man-month calculated)")
 
     # The start date is part of an allocation's identity: without one the row
     # still feeds the masters, but no allocation row can be made for it.
-    if values["allocation_start_date"] is None and "allocation start date" not in bad_headers:
+    if values["allocation_start_date"] is None and "allocation_start_date" not in bad:
         result.warnings.append(f"row {row_no}: blank allocation start date (no allocation row created)")
 
-    return ManMonthRow(source_row_no=row_no, **values)
+    extra = {name: text for ix, name in cols.extra if (text := _clean_text(cell(ix))) is not None}
+    return ManMonthRow(source_row_no=row_no, extra=extra or None, **values)
 
 
 # --- derivation -------------------------------------------------------------
@@ -568,14 +707,41 @@ async def _upsert_allocations(
     return ids, inserted, updated
 
 
-async def load_man_month(db: AsyncSession, parsed: ParseResult, source_file: str) -> LoadSummary:
+async def latest_success_is(db: AsyncSession, month_start: date, source_name: str, checksum: str) -> bool:
+    """True when the most recent successful load of this month (from any source)
+    was `source_name` with this exact file - the scheduled FTP run then has
+    nothing new to load. A later manual .xlsx load of the month makes it False,
+    so the next FTP run reloads."""
+    latest = (
+        await db.execute(
+            select(IntegrationLoadRun)
+            .where(IntegrationLoadRun.month_start == month_start, IntegrationLoadRun.status == "SUCCESS")
+            .order_by(IntegrationLoadRun.started_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return latest is not None and latest.source_name == source_name and latest.source_checksum == checksum
+
+
+async def load_man_month(
+    db: AsyncSession,
+    parsed: ParseResult,
+    source_file: str,
+    *,
+    source_name: str = SOURCE_NAME,
+    source_checksum: str | None = None,
+    source_modified_at: datetime | None = None,
+) -> LoadSummary:
     """Write one parsed month. Flushes but never commits."""
     month = parsed.month
     now = datetime.now(UTC)
     run = IntegrationLoadRun(
         id=uuid.uuid4(),
-        source_name=SOURCE_NAME,
+        source_name=source_name,
         source_file=source_file,
+        source_checksum=source_checksum,
+        source_modified_at=source_modified_at,
+        man_month_basis=parsed.man_month_basis,
         month=month.label,
         month_start=month.month_start,
         status="SUCCESS",
@@ -611,6 +777,7 @@ async def load_man_month(db: AsyncSession, parsed: ParseResult, source_file: str
             "account_name": r.account_name,
             "employee_number": r.employee_number,
             "name": r.name,
+            "email": r.email,
             "employment_type": r.employment_type,
             "designation": r.designation,
             "grade": r.grade,
@@ -632,6 +799,7 @@ async def load_man_month(db: AsyncSession, parsed: ParseResult, source_file: str
             "percentage_allocation": r.percentage_allocation,
             "allocation_start_date": r.allocation_start_date,
             "allocation_end_date": r.allocation_end_date,
+            "extra_columns": r.extra,
             "created_at": now,
         }
         for r in parsed.rows
@@ -704,13 +872,24 @@ async def load_man_month(db: AsyncSession, parsed: ParseResult, source_file: str
     return summary
 
 
-async def record_failed_run(db: AsyncSession, month: TargetMonth, source_file: str, error: str) -> None:
+async def record_failed_run(
+    db: AsyncSession,
+    month: TargetMonth,
+    source_file: str,
+    error: str,
+    *,
+    source_name: str = SOURCE_NAME,
+    source_checksum: str | None = None,
+    source_modified_at: datetime | None = None,
+) -> None:
     """Persist a FAILED run row (the failed load itself was rolled back). Commits."""
     now = datetime.now(UTC)
     db.add(
         IntegrationLoadRun(
             id=uuid.uuid4(),
-            source_name=SOURCE_NAME,
+            source_name=source_name,
+            source_checksum=source_checksum,
+            source_modified_at=source_modified_at,
             source_file=source_file,
             month=month.label,
             month_start=month.month_start,

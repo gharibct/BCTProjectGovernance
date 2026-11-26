@@ -1,10 +1,11 @@
 "use client";
 
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 
 import { QueryErrorState } from "@/components/shared/query-error-state";
 import { DeliveryCalendarView } from "@/components/reporting/delivery-calendar-view";
 import { selectAccountHref } from "@/lib/account-context-targets";
+import { VIA_CALENDAR, dashboardBackCrumbs, withBack } from "@/lib/report-links";
 import { useAccounts } from "@/lib/api/reference-data";
 import {
   useRegionalReportingActivityForYear,
@@ -19,6 +20,10 @@ export function AccountDeliveryCalendarHub() {
   const { data: accounts = [] } = useAccounts();
   const reportsQuery = useRegionalStatusReports("account", accountId ?? null);
   const { data: reports = [] } = reportsQuery;
+  // Opened from a dashboard grid (Account Health → Report Library): breadcrumb
+  // returns to that grid instead of the account picker.
+  const back = useSearchParams().get("back");
+  const backCrumbs = dashboardBackCrumbs(back);
 
   const thisYear = new Date().getFullYear();
   const current = useRegionalReportingActivityForYear("account", accountId ?? null, thisYear);
@@ -38,12 +43,12 @@ export function AccountDeliveryCalendarHub() {
       title="Update Account Status Report"
       subtitle={account?.name}
       breadcrumb={[
-        { label: "Update Account Status Report", href: selectAccountHref("account-reporting") },
+        ...(backCrumbs ?? [{ label: "Update Account Status Report", href: selectAccountHref("account-reporting") }]),
         ...(account?.name ? [{ label: account.name }] : []),
       ]}
       weeklyItems={weeklyItems}
       reports={reports}
-      hrefForPeriod={(periodId) => `/account-reporting/${accountId}/status?period=${periodId}`}
+      hrefForPeriod={(periodId) => withBack(`/account-reporting/${accountId}/status?period=${periodId}${backCrumbs ? `&via=${VIA_CALENDAR}` : ""}`, backCrumbs ? back : null)}
       scopeStart={reportingStart}
     />
   );

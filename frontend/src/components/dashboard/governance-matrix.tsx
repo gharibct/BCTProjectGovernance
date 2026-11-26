@@ -80,7 +80,7 @@ export function RagCell({
   // Bigger mark for the rolled-up RAGs so they read above the per-item circles:
   // a larger circle (Delivery / DE) or a taller rectangle (Account).
   large?: boolean;
-  // Small text under the circle (DE RAG: assessment date or "Not assessed").
+  // Small text under the circle (DE RAG: assessment date; none when not assessed).
   caption?: string;
 }) {
   const level = rating ? HEALTH_LEVELS.find((l) => l.value === RATING_FROM_API[rating])! : null;
@@ -131,7 +131,8 @@ export function GovernanceMatrix<T extends HealthMatrixRow & RiskColumnFields = 
 }: {
   // Soft pastel pill/tile styling with ✓ ! ✕ glyphs instead of solid blocks.
   soft?: boolean;
-  heading: string;
+  // Omit for a bare table with no header bar (e.g. the account strip on a report).
+  heading?: string;
   // Optional colored PPT-divider-style header (see lib/section-accent-colors.ts)
   // — omit both for the plain header every other caller (CXO/Account/Geo Head
   // Dashboard) already uses.
@@ -160,13 +161,13 @@ export function GovernanceMatrix<T extends HealthMatrixRow & RiskColumnFields = 
   // Render the per-category cells as small circles instead of full-width blocks.
   circleCategories?: boolean;
   // Adds Account RAG before the Delivery RAG column and DE RAG (with assessment
-  // date / "Not assessed") as the last column, and draws the rolled-up RAGs as
+  // date) as the last column, and draws the rolled-up RAGs as
   // larger circles than the per-item ones. Implies circleCategories.
   riskColumns?: boolean;
 }) {
   return (
     <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-      {accentColor ? (
+      {!heading ? null : accentColor ? (
         <h2
           className={cn("flex items-center gap-3 px-6 py-4 text-lg font-bold tracking-wide", accentColor.text)}
           style={{ backgroundColor: accentColor.bg }}
@@ -249,7 +250,7 @@ export function GovernanceMatrix<T extends HealthMatrixRow & RiskColumnFields = 
                         circle
                         large
                         square={soft}
-                        caption={row.de_assessment_date ? formatAssessmentDate(row.de_assessment_date) : "Not assessed"}
+                        caption={row.de_assessment_date ? formatAssessmentDate(row.de_assessment_date) : undefined}
                       />
                     </td>
                   ) : null}

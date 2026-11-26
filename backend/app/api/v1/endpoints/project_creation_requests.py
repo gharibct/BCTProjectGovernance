@@ -36,6 +36,7 @@ from app.schemas.projects import ProjectCreate, ProjectOracleIdCreate, ProjectRe
 from app.services.code_generator import generate_code
 from app.services.oracle_id_validation import oracle_id_blockers
 from app.services.oracle_project_profile import resolve_oracle_project_profile
+from app.services.pm_onboarding import pm_candidate_blocker
 
 router = APIRouter(prefix="/project-creation-requests", tags=["Project Creation Requests"])
 
@@ -131,6 +132,9 @@ async def create_request(
     blockers = await oracle_id_blockers(db, oracle_ids)
     if blockers:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, " ".join(blockers.values()))
+    pm_problem = await pm_candidate_blocker(db, payload.project_manager_id)
+    if pm_problem:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, pm_problem)
 
     now = datetime.now(UTC)
     request = ProjectCreationRequest(

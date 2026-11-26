@@ -37,6 +37,12 @@ def _no_oracle_blockers(monkeypatch):
 
     monkeypatch.setattr("app.api.v1.endpoints.project_creation_requests.oracle_id_blockers", none_blocked)
 
+    async def pm_ok(*args, **kwargs):
+        return None
+
+    # The PM eligibility check is covered in tests/test_pm_onboarding.py.
+    monkeypatch.setattr("app.api.v1.endpoints.project_creation_requests.pm_candidate_blocker", pm_ok)
+
 
 def _fake_request(**overrides):
     now = datetime.now(UTC)
@@ -107,6 +113,17 @@ async def test_create_request_rejects_blocked_oracle_id(client, override_auth, m
     response = await client.post("/api/v1/project-creation-requests", json=_VALID_BODY, headers=headers)
     assert response.status_code == 422
     assert "already mapped to project PRJ-1" in response.json()["detail"]
+
+
+async def test_create_request_rejects_ineligible_pm(client, override_auth, monkeypatch):
+    async def blocked(db, user_id):
+        return "Ravi does not have a role that can manage a project."
+
+    monkeypatch.setattr("app.api.v1.endpoints.project_creation_requests.pm_candidate_blocker", blocked)
+    headers = override_auth(RoleCode.ACCOUNT_MANAGER)
+    response = await client.post("/api/v1/project-creation-requests", json=_VALID_BODY, headers=headers)
+    assert response.status_code == 422
+    assert "role that can manage a project" in response.json()["detail"]
 
 
 async def test_approve_rejects_when_oracle_id_got_mapped_meanwhile(client, override_auth, monkeypatch):

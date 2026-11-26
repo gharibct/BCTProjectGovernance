@@ -25,7 +25,7 @@ export function ActionTrackerTrigger({ level, id, name }: { level: ActionLevel; 
           type="button"
           className="group flex shrink-0 items-center gap-2 rounded-full border border-slate-200 bg-white px-3.5 py-2 shadow-sm transition-colors hover:bg-slate-50"
         >
-          <span className="text-xs font-bold tracking-wider text-slate-500 uppercase">Actions</span>
+          <span className="text-xs font-bold tracking-wider text-slate-500 uppercase">Actions Tracking</span>
           <span className="rounded-full bg-[#1a6fc4] px-2 py-0.5 text-xs font-bold text-white">{actions.length}</span>
           {overdueCount > 0 ? (
             <span className="flex items-center text-xs font-semibold text-red-600">

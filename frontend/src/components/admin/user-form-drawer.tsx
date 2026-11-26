@@ -15,7 +15,7 @@ import {
 import { Field, ButtonSpinner } from "@/components/forms/form-primitives";
 import { EntryFields, useEntryValues, type FieldDef } from "@/components/forms/entry-form";
 import { usePageBanner } from "@/stores/page-banner";
-import { useRoles, type User } from "@/lib/api/reference-data";
+import { useGeos, useRegions, useRoles, type User } from "@/lib/api/reference-data";
 import { roleDisplayName } from "@/lib/role-labels";
 import {
   useClearUserPassword,
@@ -34,6 +34,8 @@ function toValues(user: User | null): Record<string, string> {
     full_name: user.full_name,
     email: user.email,
     role_id: user.role_id,
+    geo_id: user.geo_id ?? "",
+    region_id: user.region_id ?? "",
     is_active: user.is_active ? "Yes" : "No",
   };
 }
@@ -67,8 +69,22 @@ export function UserFormDrawer({
 
 function UserForm({ user, onClose }: { user: User | null; onClose: () => void }) {
   const { data: roles = [] } = useRoles();
+  const { data: geos = [] } = useGeos();
+  const { data: regions = [] } = useRegions();
   const [initialValues] = React.useState(() => toValues(user));
-  const { values, set } = useEntryValues(initialValues);
+  const { values, set, setValue } = useEntryValues(initialValues);
+
+  // Drop a stale Region when the selected Geo no longer contains it (Region is
+  // scoped to Geo; the backend rejects a mismatch).
+  React.useEffect(() => {
+    if (
+      regions.length > 0 &&
+      values.region_id &&
+      !regions.some((r) => r.id === values.region_id && r.geo_id === values.geo_id)
+    ) {
+      setValue("region_id", "");
+    }
+  }, [values.geo_id, values.region_id, regions, setValue]);
   const [passwordInput, setPasswordInput] = React.useState("");
   // `user` is a snapshot from when the drawer opened, so track the flag locally
   // to reflect a password set/removed while the drawer stays open.
@@ -93,6 +109,21 @@ function UserForm({ user, onClose }: { user: User | null; onClose: () => void })
       choices: roles.map((r) => ({ value: r.id, label: roleDisplayName(r) })),
     },
     { key: "is_active", label: "Active", kind: "select", options: ["Yes", "No"] },
+    {
+      key: "geo_id",
+      label: "Geo",
+      kind: "select",
+      choices: geos.map((g) => ({ value: g.id, label: g.name })),
+    },
+    {
+      // Regions are scoped to the selected Geo, so this stays empty until one is chosen.
+      key: "region_id",
+      label: "Region",
+      kind: "select",
+      choices: regions
+        .filter((r) => r.geo_id === values.geo_id)
+        .map((r) => ({ value: r.id, label: r.name })),
+    },
   ];
 
   const busy = createUser.isPending || updateUser.isPending;
@@ -134,6 +165,9 @@ function UserForm({ user, onClose }: { user: User | null; onClose: () => void })
       full_name: values.full_name,
       email: values.email,
       role_id: values.role_id,
+      // Explicit null so clearing the combo clears the stored value on update.
+      geo_id: values.geo_id || null,
+      region_id: (values.geo_id && values.region_id) || null,
       is_active: values.is_active !== "No",
     };
 

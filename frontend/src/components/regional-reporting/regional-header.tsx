@@ -10,7 +10,7 @@ import { QueryErrorState } from "@/components/shared/query-error-state";
 import { StatusBadge } from "@/components/forms/status-badge";
 import { ActionTrackerTrigger } from "@/components/action-tracker/action-tracker-trigger";
 import type { ActionLevel } from "@/lib/api/actions";
-import { dashboardBackCrumbs } from "@/lib/report-links";
+import { VIA_CALENDAR, dashboardBackCrumbs, withBack } from "@/lib/report-links";
 import { useAccounts, useGeos, useReportingPeriods } from "@/lib/api/reference-data";
 import { useRegionalStatusReports, type RegionalScope } from "@/lib/api/regional-status";
 
@@ -93,6 +93,13 @@ function PeriodAwareHeading({
 
   const period = periods.find((p) => p.id === periodId);
   const report = reports.find((r) => r.period_id === periodId);
+  const back = searchParams.get("back");
+  const backCrumbs = dashboardBackCrumbs(back);
+  const viaCalendar = searchParams.get("via") === VIA_CALENDAR;
+  const hubCrumb = crumb ?? {
+    label: SCOPE_LABEL[scope],
+    href: scope === "account" ? `/account-reporting/${scopeId}/summary` : `/geo-reporting/${scopeId}`,
+  };
 
   const suffix = dynamicSubheading ? (period ? `${period.period_type} Report` : undefined) : subheading;
   const heading = suffix ? `${name} - ${suffix}` : name;
@@ -101,13 +108,10 @@ function PeriodAwareHeading({
     <>
       <PageBreadcrumb
         items={[
-          // Opened from a dashboard grid (?back=): <dashboard> > period.
-          ...(dashboardBackCrumbs(searchParams.get("back")) ?? [
-            crumb ?? {
-              label: SCOPE_LABEL[scope],
-              href: scope === "account" ? `/account-reporting/${scopeId}/summary` : `/geo-reporting/${scopeId}`,
-            },
-          ]),
+          // Opened from a dashboard grid (?back=): <dashboard> > period (View Current Report),
+          // or <dashboard> > <calendar, ?back= kept> > period when it came via the calendar.
+          ...(backCrumbs ?? []),
+          ...(!backCrumbs || viaCalendar ? [{ label: hubCrumb.label, href: withBack(hubCrumb.href, backCrumbs ? back : null) }] : []),
           ...(period ? [{ label: period.label }] : []),
         ]}
       />

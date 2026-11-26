@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense } from "react";
+import { trailParams } from "@/lib/report-links";
 import Link from "next/link";
 import { usePathname, useParams, useSearchParams } from "next/navigation";
 import {
@@ -164,7 +165,12 @@ function NavLinks({
 }) {
   const searchParams = useSearchParams();
   const period = searchParams.get("period");
-  const suffix = period ? `?period=${period}` : "";
+  // Keep ?period= plus the dashboard trail (?back= / ?via=) on every link, so a
+  // report opened from a dashboard (e.g. Project Health → Create Report) still
+  // breadcrumbs back to it after moving between sections / Preview & Submit.
+  const trail = trailParams(searchParams);
+  const query = new URLSearchParams({ ...(period ? { period } : {}), ...trail }).toString();
+  const suffix = query ? `?${query}` : "";
 
   const { data: periods = [] } = useReportingPeriods();
   const isWeekly =
@@ -238,7 +244,7 @@ function NavLinks({
                           return (
                             <Link
                               key={log.key}
-                              href={`${item.href}?tab=${log.key}${period ? `&period=${period}` : ""}`}
+                              href={`${item.href}?${new URLSearchParams({ tab: log.key, ...(period ? { period } : {}), ...trail })}`}
                               aria-current={logActive ? "page" : undefined}
                               className={cn(
                                 childClass,

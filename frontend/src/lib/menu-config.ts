@@ -57,6 +57,12 @@ export type MenuEntryId =
   | "admin-integrations"
   | "admin-regions"
   | "admin-exchange-rates"
+  | "admin-integration-monitor"
+  | "admin-employee-master"
+  | "admin-oracle-projects"
+  | "admin-oracle-allocations"
+  | "admin-oracle-month-allocations"
+  | "admin-man-month-feed"
   | "admin-reporting-periods"
   | "admin-bulk-projects"
   | "admin-bulk-status-projects"
@@ -67,7 +73,7 @@ const DASHBOARD_ONLY_MENU: MenuEntryId[] = ["dashboard"];
 // A labeled, collapsible group of sidebar items ("My Worklist", "Project
 // Oversight"), or an ungrouped item list when `heading` is omitted (rendered
 // bare, same as before this existed). Every RoleCode gets an entry — roles
-// out of scope for grouping (ADMIN, PMO, TEAM_MEMBER) just get one
+// out of scope for grouping (PMO, TEAM_MEMBER) just get one
 // heading-less section wrapping their flat list, so app-sidebar.tsx has a
 // single render path for every role. See docs/ux-requirements.md and the
 // left-nav regrouping plan for the source of this shape per role.
@@ -76,26 +82,53 @@ export type MenuSection = {
   items: MenuEntryId[];
 };
 
+// Leadership menu layout (Geo Head's full set). PM, Delivery Manager, Enablers
+// and CXO use the same groups, order and labels, filtered down to the entries
+// that role is entitled to — any screen not in this layout is hidden for those
+// five roles.
+const LEADERSHIP_MENU_LAYOUT: MenuSection[] = [
+  {
+    heading: "Dashboards",
+    items: ["executive-risk", "high-risks", "pm-dm-compliance", "actions"],
+  },
+  {
+    heading: "Geo/ Account/ Project Health",
+    items: ["account-qbr", "delivery-health", "projects-health", "project-performance"],
+  },
+  {
+    heading: "Delivery Excellence",
+    // de-findings (Account/Geo/DE scope) and pm-findings (PM scope) are the
+    // same "DE Findings" slot; a role only ever has one of them.
+    items: ["de-assessment-report", "de-findings", "pm-findings"],
+  },
+  {
+    heading: "Project Configuration",
+    items: ["new-project", "maintain-project", "view-amend-projects", "reassignment"],
+  },
+];
+
+// The GovOne Dashboard link sits on top, ungrouped, above the layout groups.
+function leadershipMenu(dashboardId: MenuEntryId, allowed: MenuEntryId[]): MenuSection[] {
+  return [
+    { items: [dashboardId] },
+    ...LEADERSHIP_MENU_LAYOUT.map((section) => ({
+      ...section,
+      items: section.items.filter((id) => allowed.includes(id)),
+    })).filter((section) => section.items.length > 0),
+  ];
+}
+
 export const ROLE_MENU_SECTIONS: Record<RoleCode, MenuSection[]> = {
-  PROJECT_MANAGER: [
-    { items: ["project-manager-dashboard"] },
-    {
-      heading: "Status & Performance Dashboards",
-      items: ["projects-health", "project-performance"],
-    },
-    {
-      heading: "Update Status & Performance",
-      items: ["delivery-reporting", "performance-reporting"],
-    },
-    {
-      heading: "DE & Actions",
-      items: ["de-assessment-report", "pm-findings", "actions"],
-    },
-    {
-      heading: "Project Configuration",
-      items: ["new-project", "maintain-project", "view-amend-projects"],
-    },
-  ],
+  PROJECT_MANAGER: leadershipMenu("project-manager-dashboard", [
+    "actions",
+    "projects-health",
+    "project-performance",
+    "de-assessment-report",
+    "pm-findings",
+    "new-project",
+    "maintain-project",
+    "view-amend-projects",
+  ]),
   TEAM_MEMBER: [{ items: DASHBOARD_ONLY_MENU }],
   DELIVERY_EXCELLENCE: [
     { items: ["delivery-excellence-dashboard"] },
@@ -114,85 +147,66 @@ export const ROLE_MENU_SECTIONS: Record<RoleCode, MenuSection[]> = {
       items: ["executive-risk", "high-risks", "delivery-health", "projects-health", "project-performance", "account-qbr", "pm-dm-compliance"],
     },
   ],
-  // PMO sees every CXO screen except Project Performance.
-  PMO: [
-    { items: ["cxo-dashboard"] },
-    {
-      heading: "Status & Performance Dashboards",
-      items: ["executive-risk", "high-risks", "delivery-health", "projects-health"],
-    },
-  ],
-  ACCOUNT_MANAGER: [
-    { items: ["account-manager-dashboard"] },
-    {
-      heading: "Status & Performance Dashboards",
-      items: ["delivery-health", "projects-health", "project-performance", "account-qbr"],
-    },
-    {
-      heading: "Update Status & Performance",
-      items: ["account-reporting", "account-communications", "delivery-reporting", "performance-reporting"],
-    },
-    {
-      heading: "Approvals & Assignments",
-      items: ["project-approval", "reassignment"],
-    },
-    {
-      heading: "DE & Actions",
-      items: ["de-assessment-report", "de-findings", "account-findings", "actions"],
-    },
-    {
-      heading: "Project Configuration",
-      items: ["new-project", "maintain-project", "view-amend-projects"],
-    },
-  ],
-  GEO_HEAD: [
-    { items: ["geo-head-dashboard"] },
-    {
-      heading: "Status & Performance Dashboards",
-      items: ["executive-risk", "high-risks", "delivery-health", "projects-health", "project-performance", "account-qbr", "pm-dm-compliance"],
-    },
-    {
-      heading: "Update Status & Performance",
-      items: ["leadership-reporting", "account-reporting", "account-communications", "delivery-reporting", "performance-reporting"],
-    },
-    {
-      heading: "Approvals & Assignments",
-      items: ["account-approval", "project-approval", "reassignment"],
-    },
-    {
-      heading: "DE & Actions",
-      items: ["de-assessment-report", "de-findings", "actions"],
-    },
-    {
-      heading: "Project Configuration",
-      items: ["new-project", "maintain-project", "view-amend-projects"],
-    },
-  ],
-  CXO: [
-    { items: ["cxo-dashboard"] },
-    {
-      heading: "Status & Performance Dashboards",
-      items: ["executive-risk", "high-risks", "delivery-health", "projects-health", "project-performance", "account-qbr", "pm-dm-compliance"],
-    },
-  ],
+  // Enablers see the leadership dashboards they already had (no Project
+  // Performance, no configuration screens).
+  PMO: leadershipMenu("cxo-dashboard", ["executive-risk", "high-risks", "delivery-health", "projects-health"]),
+  ACCOUNT_MANAGER: leadershipMenu("account-manager-dashboard", [
+    "actions",
+    "account-qbr",
+    "delivery-health",
+    "projects-health",
+    "project-performance",
+    "de-assessment-report",
+    "de-findings",
+    "new-project",
+    "maintain-project",
+    "view-amend-projects",
+    "reassignment",
+  ]),
+  GEO_HEAD: leadershipMenu(
+    "geo-head-dashboard",
+    LEADERSHIP_MENU_LAYOUT.flatMap((section) => section.items).filter((id) => id !== "pm-findings")
+  ),
+  CXO: leadershipMenu("cxo-dashboard", [
+    "executive-risk",
+    "high-risks",
+    "pm-dm-compliance",
+    "account-qbr",
+    "delivery-health",
+    "projects-health",
+    "project-performance",
+  ]),
   // Admin-only screens. Everything else (PM / Account Head / Geo Head / DE /
   // CXO work) is reached via the top-bar "Work as" combo — see WORK_CONTEXTS.
-  // Out of scope for grouping.
   ADMIN: [
+    { items: ["admin-dashboard"] },
     {
+      heading: "Users & Access",
+      // Reassign Owners is reachable org-wide for Admin without a "Work as" switch.
+      items: ["admin-users-roles", "reassignment"],
+    },
+    {
+      heading: "Organisation Setup",
+      // admin-integrations renders the Accounts and Geos links.
+      items: ["admin-integrations", "admin-regions"],
+    },
+    {
+      heading: "Reference Data",
+      items: ["admin-reporting-periods", "admin-exchange-rates"],
+    },
+    {
+      heading: "Bulk Operations",
+      items: ["admin-bulk-projects", "admin-bulk-status-projects", "admin-bulk-status-accounts"],
+    },
+    {
+      heading: "Integrations",
       items: [
-        "admin-dashboard",
-        "admin-users-roles",
-        "admin-integrations",
-        "admin-regions",
-        "admin-exchange-rates",
-        "admin-reporting-periods",
-        "admin-bulk-projects",
-        "admin-bulk-status-projects",
-        "admin-bulk-status-accounts",
-        // Reassign Owners is reachable org-wide for Admin without a "Work as"
-        // switch. Rendered last in the sidebar — see app-sidebar.tsx.
-        "reassignment",
+        "admin-integration-monitor",
+        "admin-employee-master",
+        "admin-oracle-projects",
+        "admin-oracle-allocations",
+        "admin-oracle-month-allocations",
+        "admin-man-month-feed",
       ],
     },
   ],
@@ -211,9 +225,24 @@ export const ROLE_MENUS: Record<RoleCode, MenuEntryId[]> = Object.fromEntries(
 // Per-role label overrides for ids whose display label depends on the
 // viewing role — every other id's label is fixed in app-sidebar.tsx's
 // MENU_ITEMS registry regardless of role.
+// Labels for the leadership layout (PM, Delivery Manager, Geo Head, Enablers,
+// CXO). DE keeps the registry defaults.
+const LEADERSHIP_LABELS: Partial<Record<MenuEntryId, string>> = {
+  "pm-dm-compliance": "PM/ DM Compliance Dashboard",
+  actions: "Action Tracking Dashboard",
+  "account-qbr": "Account QBR",
+  "delivery-health": "Account Health",
+  "projects-health": "Project Health",
+  "view-amend-projects": "Amend Project",
+  reassignment: "Assign Role",
+};
+
 export const MENU_LABEL_OVERRIDES: Partial<Record<RoleCode, Partial<Record<MenuEntryId, string>>>> = {
-  ACCOUNT_MANAGER: { reassignment: "Assign Role" },
-  GEO_HEAD: { reassignment: "Assign Role" },
+  PROJECT_MANAGER: LEADERSHIP_LABELS,
+  ACCOUNT_MANAGER: LEADERSHIP_LABELS,
+  GEO_HEAD: LEADERSHIP_LABELS,
+  PMO: LEADERSHIP_LABELS,
+  CXO: LEADERSHIP_LABELS,
   DELIVERY_EXCELLENCE: {
     reassignment: "Assign Role",
     "de-findings": "Project Findings",
@@ -221,8 +250,8 @@ export const MENU_LABEL_OVERRIDES: Partial<Record<RoleCode, Partial<Record<MenuE
   },
 };
 
-// Where a successful login sends each role — the first/primary item in
-// their menu. Also where the top-bar Work Context switch navigates to
+// Where a successful login sends each role — the first item in their menu
+// (the GovOne Dashboard for every role except Team Member and Admin). Also where the top-bar Work Context switch navigates to
 // (ROLE_LANDING_ROUTE[effectiveRole]).
 export const ROLE_LANDING_ROUTE: Record<RoleCode, string> = {
   PROJECT_MANAGER: "/project-health",

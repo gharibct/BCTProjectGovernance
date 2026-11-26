@@ -27,8 +27,8 @@ _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 
 
 def weekly_due_date(end_date: date) -> date:
-    """The first Tuesday after the period's end date (a Friday -> +4 days)."""
-    return end_date + timedelta(days=(1 - end_date.weekday()) % 7 or 7)
+    """The first Monday after the period's end date (a Friday -> +3 days)."""
+    return end_date + timedelta(days=(0 - end_date.weekday()) % 7 or 7)
 
 
 def monthly_due_date(end_date: date) -> date:

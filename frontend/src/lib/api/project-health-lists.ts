@@ -1,3 +1,4 @@
+import type { ActionLevel } from "@/lib/api/actions";
 import { useQuery } from "@tanstack/react-query";
 
 import { api, type Page } from "./client";
@@ -223,7 +224,8 @@ export type FindingRow = {
 
 export type ActionRow = {
   action_id: string;
-  level: string;
+  level: ActionLevel;
+  level_value: string;
   scope_label: string;
   title: string;
   assigned_to_name: string | null;

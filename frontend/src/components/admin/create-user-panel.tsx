@@ -13,7 +13,7 @@ import { RegisterTable, type RegisterColumn } from "@/components/forms/register-
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { usePageBanner } from "@/stores/page-banner";
 import { api } from "@/lib/api/client";
-import { useRoles, useUserDirectory, type User } from "@/lib/api/reference-data";
+import { useGeos, useRegions, useRoles, useUserDirectory, type User } from "@/lib/api/reference-data";
 import { useDeleteUser } from "@/lib/api/users";
 import { roleDisplayName } from "@/lib/role-labels";
 import { UserFormDrawer } from "./user-form-drawer";
@@ -27,6 +27,8 @@ type DrawerState = { user: User | null } | null;
 
 export function CreateUserPanel() {
   const { data: roles = [] } = useRoles();
+  const { data: geos = [] } = useGeos();
+  const { data: regions = [] } = useRegions();
 
   const [search, setSearch] = React.useState("");
   const [roleCode, setRoleCode] = React.useState("");
@@ -73,6 +75,9 @@ export function CreateUserPanel() {
     return role ? roleDisplayName(role) : "—";
   };
 
+  const geoName = (id?: string | null) => (id ? (geos.find((g) => g.id === id)?.name ?? "—") : "—");
+  const regionName = (id?: string | null) => (id ? (regions.find((r) => r.id === id)?.name ?? "—") : "—");
+
   const filtersActive = Boolean(search || roleCode || active);
   const resetFilters = () => {
     setSearch("");
@@ -101,6 +106,18 @@ export function CreateUserPanel() {
       label: "Role",
       render: (item) => roleName(item.role_id),
       excelValue: (item) => roleName(item.role_id),
+    },
+    {
+      key: "geo_id",
+      label: "Geo",
+      render: (item) => geoName(item.geo_id),
+      excelValue: (item) => geoName(item.geo_id),
+    },
+    {
+      key: "region_id",
+      label: "Region",
+      render: (item) => regionName(item.region_id),
+      excelValue: (item) => regionName(item.region_id),
     },
     {
       key: "is_active",

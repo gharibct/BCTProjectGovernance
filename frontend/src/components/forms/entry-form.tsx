@@ -83,7 +83,8 @@ function renderControl(
     case "select":
       return (
         <NativeSelect id={def.key} value={value} onChange={onChange}>
-          <option value="" disabled>
+          {/* Optional selects keep the blank choice enabled so they can be cleared. */}
+          <option value="" disabled={def.mandatory}>
             Select…
           </option>
           {def.choices

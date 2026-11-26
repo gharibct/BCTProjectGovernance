@@ -7,6 +7,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
 from app.models.mixins import TimestampColumns, UUIDPrimaryKey
+from app.models.types import PortableJSON
 
 # Oracle "BCT Man Month Report" integration (see app/services/man_month_import.py).
 # One month of the report is loaded at a time (the month before the load date):
@@ -21,8 +22,15 @@ from app.models.mixins import TimestampColumns, UUIDPrimaryKey
 class IntegrationLoadRun(Base, UUIDPrimaryKey):
     __tablename__ = "integration_load_run"
 
-    source_name: Mapped[str]  # BCT_MAN_MONTH
+    source_name: Mapped[str]  # BCT_MAN_MONTH (.xlsx by hand) | BCT_MAN_MONTH_FTP (CSV from FTP)
     source_file: Mapped[str]
+    # SHA-256 of the file loaded and its last-modified time on the FTP server; a
+    # scheduled FTP run skips a month whose latest load was this same file.
+    source_checksum: Mapped[str | None] = mapped_column(default=None)
+    source_modified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # REPORTED = month column read from the file; CALCULATED = prorated from the
+    # allocation % and dates (the FTP CSV has no month columns).
+    man_month_basis: Mapped[str | None] = mapped_column(default=None)
     month: Mapped[str]
     month_start: Mapped[date]
     status: Mapped[str]  # SUCCESS | FAILED
@@ -64,6 +72,7 @@ class IntegrationManMonth(Base, UUIDPrimaryKey):
 
     employee_number: Mapped[str]
     name: Mapped[str | None]
+    email: Mapped[str | None]
     employment_type: Mapped[str | None]
     designation: Mapped[str | None]
     grade: Mapped[str | None]
@@ -89,6 +98,9 @@ class IntegrationManMonth(Base, UUIDPrimaryKey):
     percentage_allocation: Mapped[Decimal | None] = mapped_column(Numeric(7, 2))
     allocation_start_date: Mapped[date | None]
     allocation_end_date: Mapped[date | None]
+    # File columns the importer doesn't map (e.g. OTL_STATUS, CALENDAR_ID):
+    # original header -> value, so a column added to the feed is kept, not lost.
+    extra_columns: Mapped[dict | None] = mapped_column(PortableJSON, default=None)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
@@ -98,6 +110,7 @@ class OracleEmployeeMaster(Base, UUIDPrimaryKey, TimestampColumns):
 
     employee_number: Mapped[str] = mapped_column(unique=True)
     name: Mapped[str | None]
+    email: Mapped[str | None]
     employment_type: Mapped[str | None]
     designation: Mapped[str | None]
     grade: Mapped[str | None]

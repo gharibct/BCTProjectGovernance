@@ -11,19 +11,26 @@ const WRITE_ROLES: Record<ActionLevel, readonly RoleCode[]> = {
   PROJECT: ["PROJECT_MANAGER", "ACCOUNT_MANAGER", "ADMIN"],
 };
 
-export function canCreateAction(level: ActionLevel, roleCode: RoleCode | undefined): boolean {
+// Editing an existing action (PUT) — the server's per-level write gate.
+export function canEditAction(level: ActionLevel, roleCode: RoleCode | undefined): boolean {
   return !!roleCode && WRITE_ROLES[level].includes(roleCode);
 }
 
-// Which Levels the standalone Actions page (frontend/src/components/actions/
-// actions-view.tsx) offers per role — separate from WRITE_ROLES above (that
+// Raising a new action. The server leaves creation open to any signed-in user;
+// in the UI it's the level's write roles plus Delivery Excellence, which may
+// raise actions at any level but not edit others' (see canEditAction).
+export function canCreateAction(level: ActionLevel, roleCode: RoleCode | undefined): boolean {
+  return canEditAction(level, roleCode) || roleCode === "DELIVERY_EXCELLENCE";
+}
+
+// Which Levels the Action Tracking Dashboard (frontend/src/components/actions/
+// action-tracking-drawer.tsx) offers per role — separate from WRITE_ROLES above (that
 // gates creating/editing at a level; this gates which levels are even
 // browsable). PM only ever deals with their own Projects; Delivery Manager
 // adds Account; Geo Head and CXO get all three. Delivery Excellence also
-// gets all three, but browse-only — DE is deliberately absent from
-// WRITE_ROLES above (its "Actions" entry sits under "My Reports", not "My
-// Work List"), so canCreateAction/canEdit stay false for DE; this only makes
-// the Level combo + read-only list/detail/history reachable. Admin isn't in
+// gets all three: DE can browse and raise actions (canCreateAction) but is
+// absent from WRITE_ROLES, so canEditAction stays false for DE — it can still
+// transition actions assigned to it (owner bypass). Admin isn't in
 // this map — no standalone Actions entry (no operational allocation to act
 // under).
 const LEVELS_BY_ROLE: Partial<Record<RoleCode, readonly ActionLevel[]>> = {
@@ -48,5 +55,5 @@ export function canTransitionAction(
   roleCode: RoleCode | undefined
 ): boolean {
   if (!!userId && userId === action.action_by_id) return true;
-  return canCreateAction(level, roleCode);
+  return canEditAction(level, roleCode);
 }

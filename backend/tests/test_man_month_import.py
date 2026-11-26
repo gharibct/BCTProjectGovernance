@@ -1,3 +1,4 @@
+import csv
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -18,12 +19,18 @@ from app.models.oracle_man_month import (
 )
 from app.models.reference_data import Geo, Region
 from app.services.man_month_import import (
+    BASIS_CALCULATED,
+    FTP_SOURCE_NAME,
     ManMonthFileError,
     ManMonthRow,
     collapse_allocations,
     collapse_by_key,
+    _clean_date,
+    latest_success_is,
     load_man_month,
+    parse_file,
     parse_workbook,
+    prorated_man_month,
     record_failed_run,
     resolve_target_month,
 )
@@ -191,17 +198,171 @@ def test_parse_warns_when_the_allocation_start_date_is_blank(tmp_path):
     assert len(parsed.warnings) == 1 and "allocation start date" in parsed.warnings[0]
 
 
-def test_parse_rejects_a_file_without_the_month_column(tmp_path):
-    path = _write(tmp_path / "f.xlsx", [], headers=[h for h in HEADERS if h != "AUG"])
+def test_parse_calculates_the_month_when_the_file_has_no_month_column(tmp_path):
+    rows = [_row("1", "A", "P1", None, alloc_start=date(2026, 8, 17), pct="50")]
+    path = _write(tmp_path / "f.xlsx", [r[:-12] for r in rows], headers=HEADERS[:-12])
+    parsed = parse_workbook(path, date(2026, 9, 24))
+    assert parsed.man_month_basis == BASIS_CALCULATED
+    assert parsed.rows[0].man_month == Decimal("0.24")  # 50% x 15 of 31 days
+
+
+def test_parse_rejects_a_file_with_neither_the_month_column_nor_a_percentage(tmp_path):
+    headers = [h for h in HEADERS if h not in ("AUG", "Percentage Allocation")]
     with pytest.raises(ManMonthFileError, match="aug"):
-        parse_workbook(path, date(2026, 9, 24))
+        parse_workbook(_write(tmp_path / "f.xlsx", [], headers=headers), date(2026, 9, 24))
 
 
-@pytest.mark.parametrize("header", ["Account", "DOJ", "Project SBU Code", "Allocation Start Date"])
+@pytest.mark.parametrize("header", ["Employee Number", "Project Number", "Project Name", "Allocation Start Date"])
 def test_parse_rejects_a_file_missing_a_required_column(tmp_path, header):
     path = _write(tmp_path / "f.xlsx", [], headers=[h for h in HEADERS if h != header])
     with pytest.raises(ManMonthFileError, match=header.lower()):
         parse_workbook(path, date(2026, 9, 24))
+
+
+@pytest.mark.parametrize("header", ["Account", "DOJ", "Project SBU Code"])
+def test_parse_tolerates_a_missing_optional_column_and_reports_it(tmp_path, header):
+    ix = HEADERS.index(header)
+    row = _row("1", "A", "P1", 1)
+    path = _write(tmp_path / "f.xlsx", [row[:ix] + row[ix + 1 :]], headers=HEADERS[:ix] + HEADERS[ix + 1 :])
+    parsed = parse_workbook(path, date(2026, 9, 24))
+    assert len(parsed.rows) == 1
+    assert header.lower() in parsed.missing_columns
+
+
+# --- CSV feed (FTP) ---------------------------------------------------------
+
+CSV_HEADERS = [
+    "EMP_GEO", "OU", "CUSTOMER", "EMPLOYEE_NUMBER", "NAME", "EMAIL_ADDRESS", "EMPLOYEEMENT_TYPE",
+    "DESIGNATION", "GRADE", "DEPARTMENT", "OTL_STATUS", "ROLE", "PROJECT_NUMBER", "PROJECT_NAME",
+    "PROJECT_TYPE", "BILLABILITY_TYPE", "PROJECT_OU", "PROJECT_GEO", "PROJECT_START_DATE",
+    "PROJECT_END_DATE", "PROJECT_SBU_CODE", "PROJECT_SBU", "PARENT_PROJECT", "PARENT_SBU",
+    "PROJECT_PRACTICE", "DEPLOYEMENT_CATEGORY", "PERCENTAGE_ALLOCATION", "ALLOCATION_START_DATE",
+    "ALLOCATION_END_DATE", "DOJ", "LWD", "OTL_APPROVER_ID", "OTL_APPROVER", "CALENDAR_ID", "LOCATION",
+]  # fmt: skip
+
+
+def _csv_row(emp, proj, *, pct="100", start="02-08-26", end="31-03-27", email="a@x.com", lwd=""):
+    return [
+        "BCT INDIA", "BCT Consulting", "Acme", emp, f"Emp {emp}", email, "Regular",
+        "Engineer", "G2", "COE", "YES", "Developer", proj, f"Project {proj}",
+        "T&M", "BILLABLE", "BCT Digital", "BCT US", "01-01-24",
+        "31-03-27", "236", "SBU - KPO", "", "",
+        "COE - KPO", "Project Deployed", pct, start,
+        end, "16-09-24", lwd, "9", "Boss", "CALID1", "Chennai",
+    ]  # fmt: skip
+
+
+def _write_csv(path, rows, headers=CSV_HEADERS):
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        csv.writer(f).writerows([headers, *rows])
+    return path
+
+
+def test_csv_maps_renamed_columns_and_reads_day_first_dates(tmp_path):
+    path = _write_csv(tmp_path / "f.csv", [_csv_row("150562", "P1", lwd="19-06-26")])
+    parsed = parse_file(path, date(2026, 9, 24))
+    row = parsed.rows[0]
+    assert parsed.man_month_basis == BASIS_CALCULATED
+    assert (row.employee_number, row.account_name, row.employment_type, row.project_sbu_name) == (
+        "150562", "Acme", "Regular", "SBU - KPO",
+    )  # fmt: skip
+    assert row.doj == date(2024, 9, 16) and row.termination_date == date(2026, 6, 19)
+    assert row.allocation_start_date == date(2026, 8, 2) and row.percentage_allocation == Decimal("100.00")
+    assert row.man_month == Decimal("0.97")  # 30 of 31 August days
+    assert parsed.missing_columns == []
+
+
+def test_csv_maps_email_lower_case(tmp_path):
+    parsed = parse_file(_write_csv(tmp_path / "f.csv", [_csv_row("1", "P1", email=" A.B@X.com ")]), date(2026, 9, 24))
+    assert parsed.rows[0].email == "a.b@x.com"
+
+
+def test_csv_keeps_unmapped_columns_per_row(tmp_path):
+    parsed = parse_file(_write_csv(tmp_path / "f.csv", [_csv_row("1", "P1")]), date(2026, 9, 24))
+    assert "CALENDAR_ID" in parsed.unmapped_columns and "EMAIL_ADDRESS" not in parsed.unmapped_columns
+    extra = parsed.rows[0].extra
+    assert extra["OTL_STATUS"] == "YES" and "EMAIL_ADDRESS" not in extra
+    assert "PARENT_PROJECT" not in extra  # blank values are left out
+
+
+def test_csv_skips_an_exact_duplicate_row_but_keeps_a_second_allocation(tmp_path):
+    rows = [_csv_row("1", "P1"), _csv_row("1", "P1"), _csv_row("1", "P1", pct="20", start="01-08-26")]
+    parsed = parse_file(_write_csv(tmp_path / "f.csv", rows), date(2026, 9, 24))
+    assert len(parsed.rows) == 2
+    assert parsed.skipped == ["row 3: exact duplicate of an earlier row"]
+
+
+def test_csv_accepts_semicolons_a_bom_and_a_new_unknown_column(tmp_path):
+    path = tmp_path / "f.csv"
+    headers = [*CSV_HEADERS, "SOMETHING_NEW"]
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        csv.writer(f, delimiter=";").writerows([headers, [*_csv_row("1", "P1"), "v"]])
+    parsed = parse_file(path, date(2026, 9, 24))
+    assert parsed.rows[0].employee_number == "1"
+    assert parsed.rows[0].extra["SOMETHING_NEW"] == "v"
+
+
+@pytest.mark.parametrize(
+    ("pct", "start", "end", "expected"),
+    [
+        ("100", date(2026, 1, 1), None, Decimal("1.00")),  # open-ended, whole month
+        ("100", date(2026, 8, 17), None, Decimal("0.48")),  # 15 of 31 days
+        ("100", date(2026, 7, 1), date(2026, 8, 10), Decimal("0.32")),  # ends 10 Aug
+        ("2", date(2026, 8, 10), date(2027, 3, 31), Decimal("0.01")),
+        ("100", date(2026, 9, 1), None, None),  # starts after the month
+        ("100", date(2026, 1, 1), date(2026, 7, 31), None),  # ended before the month
+        (None, date(2026, 1, 1), None, None),
+    ],
+)
+def test_prorated_man_month(pct, start, end, expected):
+    month = resolve_target_month(date(2026, 9, 24))
+    assert prorated_man_month(Decimal(pct) if pct else None, start, end, month) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("16-09-24", date(2024, 9, 16)),
+        ("16-09-2024", date(2024, 9, 16)),
+        ("16/09/2024", date(2024, 9, 16)),
+        ("01-APR-26", date(2026, 4, 1)),
+        ("2026-04-01", date(2026, 4, 1)),
+        ("2026-04-01 00:00:00", date(2026, 4, 1)),
+        ("16-09-2024 10:30", date(2024, 9, 16)),
+    ],
+)
+def test_text_dates_in_the_feed_formats(text, expected):
+    assert _clean_date(text) == expected
+
+
+async def test_csv_load_writes_calculated_month_allocations_and_extra_columns(db, tmp_path):
+    rows = [_csv_row("1", "P1"), _csv_row("2", "P1", start="01-10-26")]
+    parsed = parse_file(_write_csv(tmp_path / "f.csv", rows), date(2026, 9, 24))
+    summary = await load_man_month(db, parsed, "f.csv", source_name=FTP_SOURCE_NAME, source_checksum="abc")
+    assert summary.allocations_written == 1  # employee 2 starts in October: no August value
+    assert summary.project_allocations_inserted == 2
+    run = (await db.execute(select(IntegrationLoadRun))).scalar_one()
+    assert (run.source_name, run.source_checksum, run.man_month_basis) == (FTP_SOURCE_NAME, "abc", BASIS_CALCULATED)
+    base = (
+        await db.execute(select(IntegrationManMonth).where(IntegrationManMonth.employee_number == "1"))
+    ).scalar_one()
+    assert base.email == "a@x.com" and base.extra_columns["OTL_STATUS"] == "YES"
+    employee = (
+        await db.execute(select(OracleEmployeeMaster).where(OracleEmployeeMaster.employee_number == "1"))
+    ).scalar_one()
+    assert employee.email == "a@x.com"
+
+
+async def test_latest_success_is_matches_only_the_same_source_and_file(db, tmp_path):
+    month = resolve_target_month(date(2026, 9, 24))
+    parsed = parse_file(_write_csv(tmp_path / "f.csv", [_csv_row("1", "P1")]), date(2026, 9, 24))
+    assert not await latest_success_is(db, month.month_start, FTP_SOURCE_NAME, "abc")
+    await load_man_month(db, parsed, "f.csv", source_name=FTP_SOURCE_NAME, source_checksum="abc")
+    assert await latest_success_is(db, month.month_start, FTP_SOURCE_NAME, "abc")
+    assert not await latest_success_is(db, month.month_start, FTP_SOURCE_NAME, "changed")
+    # A later manual .xlsx load of the month means the next FTP run must reload.
+    await _load(db, tmp_path, [_row("1", "A", "P1", 1)])
+    assert not await latest_success_is(db, month.month_start, FTP_SOURCE_NAME, "abc")
 
 
 # --- derivation -------------------------------------------------------------
@@ -432,3 +593,47 @@ async def test_reload_fills_region_once_it_exists_and_a_blank_does_not_clear_it(
 
     await _load(db, tmp_path, [_row("1", "A", "P1", 1, pgeo=None)], name="c.xlsx")
     assert (await _project(db, "P1")).region_id == us.id
+
+
+async def test_employee_master_endpoint_searches_and_filters(db, tmp_path):
+    from fastapi import HTTPException
+
+    from app.api.deps import PaginationParams
+    from app.api.v1.endpoints import oracle_employees as api
+
+    rows = [_csv_row("1", "P1", email="ann@x.com"), _csv_row("2", "P1", email="bob@y.com")]
+    parsed = parse_file(_write_csv(tmp_path / "f.csv", rows), date(2026, 9, 24))
+    await load_man_month(db, parsed, "f.csv", source_name=FTP_SOURCE_NAME)
+    bob = (await db.execute(select(OracleEmployeeMaster).where(OracleEmployeeMaster.employee_number == "2"))).scalar_one()
+    bob.location, bob.grade, bob.employee_geo = "Pune", "G3", "BCT US"
+    await db.flush()
+
+    async def find(search=None, location=None, employee_geo=None, grade=None):
+        page = await api.list_employees(
+            search=search, location=location, employee_geo=employee_geo, grade=grade,
+            pagination=PaginationParams(skip=0, limit=50), db=db,
+        )  # fmt: skip
+        return [e.employee_number for e in page.items]
+
+    assert await find() == ["1", "2"]
+    assert await find(search="BOB@") == ["2"]
+    assert await find(search="emp 1") == ["1"]
+    assert await find(search="100%") == []  # % is literal, not a wildcard
+    assert await find(search="g3") == ["2"]  # grade is in the free-text search
+    assert await find(location="Chennai") == ["1"]
+    assert await find(grade="G3", employee_geo="BCT US") == ["2"]
+    assert await find(grade="G3", location="Chennai") == []
+
+    options = await api.filter_options(db)
+    assert options.locations == ["Chennai", "Pune"]
+    assert options.grades == ["G2", "G3"]
+    assert options.employee_geos == ["BCT INDIA", "BCT US"]
+
+    ann = (await api.list_employees(
+        search="ann", location=None, employee_geo=None, grade=None,
+        pagination=PaginationParams(skip=0, limit=50), db=db,
+    )).items[0]  # fmt: skip
+    assert (await api.get_employee(ann.id, db)).email == "ann@x.com"
+    with pytest.raises(HTTPException) as exc:
+        await api.get_employee(uuid.uuid4(), db)
+    assert exc.value.status_code == 404

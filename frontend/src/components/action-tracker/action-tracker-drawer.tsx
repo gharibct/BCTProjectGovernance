@@ -41,7 +41,7 @@ export function ActionTrackerDrawer({
   return (
     <SheetContent className="gap-0 p-0">
       <SheetHeader>
-        <SheetTitle>{view === "create" ? "New Action" : `Actions — ${name}`}</SheetTitle>
+        <SheetTitle>{view === "create" ? "New Action" : `Actions Tracking — ${name}`}</SheetTitle>
         <SheetDescription className="sr-only">Screen-level action tracker for this {name}.</SheetDescription>
       </SheetHeader>
       <div className="flex-1 overflow-y-auto">

@@ -3217,6 +3217,7 @@ async def high_risk_accounts(
     overall: str | None = None,
     include_green: bool = False,
     delivery_manager_id: UUID | None = None,
+    sort_by_name: bool = False,
 ) -> HighRisksResponse:
     account_rows = (
         await db.execute(
@@ -3236,9 +3237,13 @@ async def high_risk_accounts(
         return HighRisksResponse(kpis=HighRiskKpis(**kpis), items=[])
     account_ids = [row[0] for row in account_rows]
 
-    # Filed report per account -> Total FTE (Onsite + Offshore; None when neither is entered).
+    # Filed (Submitted / Approved) report per account -> Total FTE (Onsite + Offshore;
+    # None when neither is entered). report_status_by_account also keeps Draft /
+    # Rejected so the Account Health action buttons can tell "no report" from
+    # "in progress"; only filed reports count for FTE and the RAG buckets.
     fte_by_account: dict[UUID, float | None] = {}
     report_status_by_account: dict[UUID, str] = {}
+    filed_statuses = {ReportStatus.SUBMITTED.value, ReportStatus.APPROVED.value}
     for filed_account_id, onsite, offshore, filed_status in (
         await db.execute(
             select(
@@ -3249,14 +3254,16 @@ async def high_risk_accounts(
             ).where(
                 AccountStatusReport.period_id == period_id,
                 AccountStatusReport.account_id.in_(account_ids),
-                AccountStatusReport.status.in_((ReportStatus.SUBMITTED, ReportStatus.APPROVED)),
             )
         )
     ).all():
+        status_value = str(getattr(filed_status, "value", filed_status))
+        report_status_by_account[filed_account_id] = status_value
+        if status_value not in filed_statuses:
+            continue
         fte_by_account[filed_account_id] = (
             None if onsite is None and offshore is None else float((onsite or 0) + (offshore or 0))
         )
-        report_status_by_account[filed_account_id] = str(getattr(filed_status, "value", filed_status))
     filed_ids = set(fte_by_account)
     declarations: dict[UUID, AccountHealthDeclaration] = {}
     if filed_ids:
@@ -3340,7 +3347,22 @@ async def high_risk_accounts(
                 ),
             )
         )
-    items.sort(key=lambda r: (_HIGH_RISK_ORDER[r.risk_status], r.entity_label.lower()))
+    if sort_by_name:
+        # Account Health (Delivery Health): Account Name A-Z only.
+        items.sort(key=lambda r: r.entity_label.lower())
+    else:
+        # High Risk / Executive Risk: Status (Red, Amber, Green, Not Submitted), then
+        # Geo > Region > Account A-Z; a blank Geo / Region sorts after the named ones.
+        items.sort(
+            key=lambda r: (
+                _HIGH_RISK_ORDER[r.risk_status],
+                r.geo_name is None,
+                (r.geo_name or "").lower(),
+                r.region_name is None,
+                (r.region_name or "").lower(),
+                r.entity_label.lower(),
+            )
+        )
     return HighRisksResponse(
         kpis=HighRiskKpis(**kpis),
         items=items,
@@ -3388,6 +3410,9 @@ async def project_health_dashboard(
         return ProjectHealthDashboardResponse(kpis=HighRiskKpis(**kpis), items=[])
     project_ids = [row[0] for row in project_rows]
 
+    # Every report row for the period (Draft / Rejected too) so the grid's action
+    # buttons can tell "no report yet" from "in progress"; only Submitted / Approved
+    # count as filed for the RAG / Not Submitted bucket.
     report_status_by_project: dict[UUID, str] = {
         pid: str(getattr(st, "value", st))
         for pid, st in (
@@ -3395,12 +3420,12 @@ async def project_health_dashboard(
                 select(ProjectStatusReport.project_id, ProjectStatusReport.status).where(
                     ProjectStatusReport.period_id == period_id,
                     ProjectStatusReport.project_id.in_(project_ids),
-                    ProjectStatusReport.status.in_((ReportStatus.SUBMITTED, ReportStatus.APPROVED)),
                 )
             )
         ).all()
     }
-    filed_ids = set(report_status_by_project)
+    filed_statuses = {ReportStatus.SUBMITTED.value, ReportStatus.APPROVED.value}
+    filed_ids = {pid for pid, st in report_status_by_project.items() if st in filed_statuses}
     declarations: dict[UUID, HealthDeclaration] = {}
     if filed_ids:
         decls = (
@@ -3498,7 +3523,8 @@ async def project_health_dashboard(
                 overall_rating=decl.overall_rating if decl else None,
             )
         )
-    items.sort(key=lambda r: (_HIGH_RISK_ORDER[r.risk_status], r.project_name.lower()))
+    # Project Name A-Z only (code as a tie-break for duplicate names).
+    items.sort(key=lambda r: (r.project_name.lower(), (r.project_code or "").lower()))
     return ProjectHealthDashboardResponse(
         kpis=HighRiskKpis(**kpis),
         items=items,
@@ -4105,27 +4131,60 @@ async def list_commitments_for_health(
     return items, total
 
 
-# Org-wide when no geo/account/project-type filter narrows the project set
-# (every Action regardless of level, like count_overdue_actions); once a
-# filter is active, restricted to PROJECT-level actions on the in-scope
-# projects (same restriction attention_required already uses) —
-# GEO/ACCOUNT-level actions can't be intersected with a project-id filter
-# since Action.level_value has no FK back to geo/account, so they're excluded
-# from filtered counts.
-async def actions_card_summary(
-    db: AsyncSession, filters: DashboardFilters, project_ids: list[UUID]
-) -> ActionsCardSummary:
-    today = date.today()
+# Action Tracking Dashboard / Actions card scoping. Action.level_value is a raw id
+# with no FK, so the in-scope set is built per level:
+#   - a Geo/Account/Project-Type/Region filter is active: PROJECT-level actions on
+#     the in-scope projects only (Geo/Account actions can't be intersected);
+#   - otherwise by the caller's role scope (_health_scope -> DashboardFilters):
+#       Project Manager (project_manager_id) -> actions on their own projects;
+#       Delivery Manager (account_ids)       -> their accounts' actions + their projects';
+#       Geo Head (geo_ids)                   -> their geos' + those geos' accounts' + projects';
+#       Team Member (account_ids=[])         -> nothing;
+#       Admin / PMO / CXO / DE (no scope)    -> every action, all levels.
+async def _action_scope_conditions(db: AsyncSession, filters: DashboardFilters, project_ids: list[UUID]) -> list:
+    project_values = [str(pid) for pid in project_ids]
     is_filtered = (
         filters.geo_id is not None
         or filters.region_id is not None
         or filters.account_id is not None
         or filters.project_type_id is not None
     )
+    if is_filtered or filters.project_manager_id is not None:
+        return [Action.level == ActionLevel.PROJECT, Action.level_value.in_(project_values)]
+    if filters.geo_ids is not None:
+        geo_account_ids = (
+            (await db.execute(select(Account.id).where(Account.geo_id.in_(filters.geo_ids)))).scalars().all()
+            if filters.geo_ids
+            else []
+        )
+        return [
+            or_(
+                and_(Action.level == ActionLevel.GEO, Action.level_value.in_([str(g) for g in filters.geo_ids])),
+                and_(Action.level == ActionLevel.ACCOUNT, Action.level_value.in_([str(a) for a in geo_account_ids])),
+                and_(Action.level == ActionLevel.PROJECT, Action.level_value.in_(project_values)),
+            )
+        ]
+    if filters.account_ids is not None:
+        return [
+            or_(
+                and_(Action.level == ActionLevel.ACCOUNT, Action.level_value.in_([str(a) for a in filters.account_ids])),
+                and_(Action.level == ActionLevel.PROJECT, Action.level_value.in_(project_values)),
+            )
+        ]
+    return []
 
-    conditions = [Action.status.not_in([ActionStatus.COMPLETED, ActionStatus.CLOSED, ActionStatus.CANCELLED])]
-    if is_filtered:
-        conditions += [Action.level == ActionLevel.PROJECT, Action.level_value.in_([str(pid) for pid in project_ids])]
+
+# Open / In Progress / Overdue action counts, scoped like the Action Tracking
+# Dashboard list (see _action_scope_conditions): by the caller's role, or to
+# PROJECT-level actions on the in-scope projects once a filter is active.
+async def actions_card_summary(
+    db: AsyncSession, filters: DashboardFilters, project_ids: list[UUID]
+) -> ActionsCardSummary:
+    today = date.today()
+    conditions = [
+        Action.status.not_in([ActionStatus.COMPLETED, ActionStatus.CLOSED, ActionStatus.CANCELLED]),
+        *(await _action_scope_conditions(db, filters, project_ids)),
+    ]
 
     rows = (await db.execute(select(Action.status, Action.due_date).where(*conditions))).all()
 
@@ -4143,15 +4202,10 @@ async def actions_card_summary(
 async def list_actions_for_health(
     db: AsyncSession, filters: DashboardFilters, project_ids: list[UUID], skip: int, limit: int, search: str | None = None
 ) -> tuple[list[ActionRow], int]:
-    is_filtered = (
-        filters.geo_id is not None
-        or filters.region_id is not None
-        or filters.account_id is not None
-        or filters.project_type_id is not None
-    )
-    conditions = [Action.status.not_in([ActionStatus.COMPLETED, ActionStatus.CLOSED, ActionStatus.CANCELLED])]
-    if is_filtered:
-        conditions += [Action.level == ActionLevel.PROJECT, Action.level_value.in_([str(pid) for pid in project_ids])]
+    conditions = [
+        Action.status.not_in([ActionStatus.COMPLETED, ActionStatus.CLOSED, ActionStatus.CANCELLED]),
+        *(await _action_scope_conditions(db, filters, project_ids)),
+    ]
     if search:
         conditions.append(Action.title.ilike(f"%{search}%"))
 
@@ -4206,6 +4260,7 @@ async def list_actions_for_health(
         ActionRow(
             action_id=action.id,
             level=action.level,
+            level_value=action.level_value,
             scope_label=scope_label(action),
             title=action.title,
             assigned_to_name=assigned_to_name,
@@ -5663,8 +5718,6 @@ def _calendar_quarter_bounds(today: date) -> tuple[date, date, date]:
 QBR_NOT_PLANNED = "Not Planned"
 # Most advanced status wins when an account has several QBRs in the quarter.
 _QBR_RANK = {QbrStatus.INITIATED.value: 1, QbrStatus.SCHEDULED.value: 2, QbrStatus.CONDUCTED.value: 3}
-# Drill-down order: least progress first.
-_QBR_LIST_ORDER = {QBR_NOT_PLANNED: 0, **_QBR_RANK}
 
 
 def _shift_quarter(start: date, quarters: int) -> date:
@@ -5875,5 +5928,15 @@ async def list_customer_account_reports_for_health(
                 last_qbr_file_name=last.file_name if last else None,
             )
         )
-    rows.sort(key=lambda r: (_QBR_LIST_ORDER.get(r.status, 0), r.account_name.lower()))
+    # Geo, then Region, then Account name, all ascending (case-insensitive);
+    # accounts with no Geo / Region sort after those that have one.
+    rows.sort(
+        key=lambda r: (
+            r.geo_name is None,
+            (r.geo_name or "").lower(),
+            r.region_name is None,
+            (r.region_name or "").lower(),
+            r.account_name.lower(),
+        )
+    )
     return rows[skip : skip + limit], len(rows)

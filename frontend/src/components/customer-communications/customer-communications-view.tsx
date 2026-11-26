@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { History, MessageSquare, Save } from "lucide-react";
 
 import { ActionTrackerTrigger } from "@/components/action-tracker/action-tracker-trigger";
@@ -73,10 +73,23 @@ function dayAfterISO(iso: string): string {
 
 type FieldErrors = Partial<Record<"planned" | "status" | "actual" | "next" | "title" | "file", string>>;
 
+// Launched from the Account QBR dashboards: `mode=view` hides the Update QBR
+// form (every role but Geo Head / Delivery Manager), `from` is the dashboard to return to.
+const FROM_LABELS: Record<string, string> = {
+  "/account-qbr": "Account QBR Dashboard",
+  "/project-health/customer-account-reports": "Account QBR Reporting",
+};
+
 export function CustomerCommunicationsView() {
   const { accountId } = useParams<{ accountId: string }>();
+  const searchParams = useSearchParams();
+  const viewOnly = searchParams.get("mode") === "view";
+  // Only same-app paths (not "//host") are honoured as a back link.
+  const fromParam = searchParams.get("from");
+  const from = fromParam && fromParam.startsWith("/") && !fromParam.startsWith("//") ? fromParam : null;
   const role = useEffectiveRole();
-  const canAdd = !!role && WRITER_ROLES.includes(role);
+  const canAdd = !viewOnly && !!role && WRITER_ROLES.includes(role);
+  const pageTitle = canAdd ? "Update Account QBR" : "View Account QBR";
 
   const { data: accounts = [] } = useAccounts();
   const account = accounts.find((a) => a.id === accountId);
@@ -197,11 +210,13 @@ export function CustomerCommunicationsView() {
       <div>
         <PageBreadcrumb
           items={[
-            { label: "Reporting Summary", href: `/account-reporting/${accountId}/summary` },
-            { label: "Update Account QBR" },
+            from
+              ? { label: FROM_LABELS[from] ?? "Back", href: from }
+              : { label: "Reporting Summary", href: `/account-reporting/${accountId}/summary` },
+            { label: pageTitle },
           ]}
         />
-        <h1 className="mt-3 text-4xl font-bold tracking-tight text-slate-900">Update Account QBR</h1>
+        <h1 className="mt-3 text-4xl font-bold tracking-tight text-slate-900">{pageTitle}</h1>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3">
             {accountName ? <p className="max-w-3xl text-slate-500">{accountName}</p> : null}

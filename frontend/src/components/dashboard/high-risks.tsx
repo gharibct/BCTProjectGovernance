@@ -7,7 +7,10 @@ import { useRouter } from "next/navigation";
 import { useReturnToRow } from "@/lib/return-to-row";
 import { reportHref } from "@/lib/report-links";
 import { useEffectiveRole } from "@/stores/session";
-import { FileText, HeartPulse, LayoutGrid } from "lucide-react";
+import { ArrowRight, FileText, HeartPulse, LayoutGrid } from "lucide-react";
+
+import { buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 import { GovernanceMatrix } from "@/components/dashboard/governance-matrix";
 import { ProjectHealthFilterBar } from "@/components/dashboard/project-health-filter-bar";
@@ -47,10 +50,114 @@ export const accountBubbleClass =
 
 // Total FTE chip next to the DM name — informational (not a filter), so its own
 // colour and no hover state.
-const fteBubbleClass =
+export const fteBubbleClass =
   "inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200";
 
-const formatFte = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+export const formatFte = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+const primaryButtonClass = cn(
+  buttonVariants({ size: "xs" }),
+  // App primary button colours (same as Update QBR / Save).
+  "bg-[#1a4a7a] px-2.5 font-semibold text-white hover:bg-[#15406b]",
+);
+// Disabled action buttons: plain grey (no hover change), not a faded blue.
+const disabledButtonClass = cn(
+  buttonVariants({ size: "xs" }),
+  "cursor-not-allowed border-slate-200 bg-slate-200 px-2.5 font-semibold text-slate-500 hover:bg-slate-200",
+);
+
+// Status-driven action buttons — Project Health rows for the PM / Delivery Manager /
+// Geo Head, and Account Health rows for the Delivery Manager / Geo Head (scope
+// "account": the DM is the writer there, the Geo Head the approver). By the selected
+// period's report status (row.report_status; null = no report created yet):
+//   - not submitted (none / Draft / Rejected): "Create Report" → the report form;
+//     submitted (Submitted / Approved): "Selected Period Report" → the report
+//     (writer: their Preview & Submit page; approvers: the read-only review page).
+//   - approvers only (DM on Project Health, Geo Head on both), a second button: "Approve Report" (disabled until Submitted),
+//     or "Revoke Approval" (Approved)
+//     — Approve / Revoke open the approval page, which holds those actions.
+// Report Library is rendered by the caller, always.
+function ReportRoleActions({
+  scope,
+  row,
+  role,
+  periodId,
+  backPath,
+}: {
+  scope: "project" | "account";
+  row: HighRiskAccountRow;
+  role: "PROJECT_MANAGER" | "ACCOUNT_MANAGER" | "GEO_HEAD";
+  periodId: string;
+  backPath: string;
+}) {
+  const status = row.report_status ?? null;
+  const submitted = status === "Submitted" || status === "Approved";
+  const query = `?period=${periodId}&back=${encodeURIComponent(backPath)}`;
+  const id = row.entity_id;
+  const noun = scope === "project" ? "project" : "account";
+  // The report's writer: PM for a project report, Delivery Manager for an account
+  // report. Writers get Create / Selected Period Report only; everyone else here is
+  // an approver and also gets Approve / Revoke.
+  const isWriter = scope === "project" ? role === "PROJECT_MANAGER" : role === "ACCOUNT_MANAGER";
+  const viewHref = isWriter ? `/${noun}-reporting/${id}/dashboard${query}` : `/${noun}-review/${id}${query}`;
+  const formHref =
+    scope === "project" ? `/project-reporting/${id}/project-status${query}` : `/account-reporting/${id}/status${query}`;
+
+  const primary = submitted ? (
+    <Link
+      href={viewHref}
+      title={`Open this ${noun}'s report for the selected period`}
+      className={primaryButtonClass}
+    >
+      Selected Period Report
+      <ArrowRight data-icon="inline-end" />
+    </Link>
+  ) : (
+    <Link
+      href={formHref}
+      title={`Create or continue this ${noun}'s report for the selected period`}
+      className={primaryButtonClass}
+    >
+      Create Report
+      <ArrowRight data-icon="inline-end" />
+    </Link>
+  );
+
+  if (isWriter) return primary;
+
+  const approval =
+    status === "Submitted" || status === "Approved" ? (
+      <Link
+        href={`/${noun}-approval/${id}${query}`}
+        title={status === "Approved" ? "Revoke the approval of this report" : "Approve or reject this report"}
+        className={cn(
+          buttonVariants({ size: "xs" }),
+          "px-2.5 font-semibold",
+          status === "Approved"
+            ? "bg-amber-500 text-white hover:bg-amber-600" // Revoke: amber
+            : "bg-emerald-600 text-white hover:bg-emerald-700", // Approve: bright green
+        )}
+      >
+        {status === "Approved" ? "Revoke Approval" : "Approve Report"}
+        <ArrowRight data-icon="inline-end" />
+      </Link>
+    ) : (
+      <span
+        aria-disabled="true"
+        title={status ? "The report has not been submitted yet" : "No report has been created for this period"}
+        className={disabledButtonClass}
+      >
+        Approve Report
+      </span>
+    );
+
+  return (
+    <>
+      {primary}
+      {approval}
+    </>
+  );
+}
 
 // High Risks (CXO / Geo Head): every account that is not Green for the chosen
 // weekly period, plus the accounts that have not filed — same grid as the Geo
@@ -71,6 +178,8 @@ export function HighRisks({
   const deliveryHealth = variant === "delivery-health";
   // Project Health Dashboard: the Delivery Health grid at project level.
   const projectHealth = variant === "project-health";
+  // Account / Project Health get the two-button "Actions" column.
+  const healthActions = deliveryHealth || projectHealth;
   const basePath = executive
     ? "/executive-risk"
     : deliveryHealth
@@ -257,26 +366,97 @@ export function HighRisks({
           }}
           entityClickable={(row) => row.risk_status !== "Not Submitted"}
           actionColumn={{
-            label: "Report",
-            render: (row) =>
-              row.risk_status === "Not Submitted" ? (
-                <span
-                  aria-disabled="true"
-                  title="No report submitted for this period"
-                  className="inline-flex cursor-not-allowed items-center gap-1 rounded-xl bg-slate-200 px-2.5 py-1 text-xs leading-tight font-semibold text-slate-400"
+            // Account / Project Health: "Actions" column — primary "View Current
+            // Report" plus a secondary "Report Library" button to the entity's
+            // reporting entry page (account Reporting Summary / project Delivery
+            // Calendar). Other variants keep the single "View report" link.
+            label: healthActions ? "Actions" : "Report",
+            render: (row) => {
+              const library = (
+                <Link
+                  href={
+                    projectHealth
+                      ? `/project-reporting/${row.entity_id}/delivery-calendar?back=${encodeURIComponent(backPath)}`
+                      : `/account-reporting/${row.entity_id}/summary?back=${encodeURIComponent(backPath)}`
+                  }
+                  title={`Create a new report or open previous reports for this ${projectHealth ? "project" : "account"}`}
+                  className={cn(buttonVariants({ variant: "secondary", size: "xs" }), "px-2.5 font-semibold")}
                 >
-                  <FileText className="size-3 shrink-0" />
-                  <span>View<br />Report</span>
-                </span>
-              ) : (
-              <Link
-                href={rowHref(row)}
-                title={projectHealth ? "Open this project's report" : "Open this account's report"}
-                className="inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap text-blue-700 hover:underline"
-              >
-                View report →
-              </Link>
-            ),
+                  Report Library
+                  <ArrowRight data-icon="inline-end" />
+                </Link>
+              );
+              // Project Health for the PM / Delivery Manager / Geo Head, and Account
+              // Health for the Delivery Manager / Geo Head: buttons follow the selected period's report
+              // status (see ReportRoleActions).
+              if (
+                (projectHealth &&
+                  (effectiveRole === "PROJECT_MANAGER" || effectiveRole === "ACCOUNT_MANAGER" || effectiveRole === "GEO_HEAD")) ||
+                (deliveryHealth && (effectiveRole === "ACCOUNT_MANAGER" || effectiveRole === "GEO_HEAD"))
+              ) {
+                return (
+                  <div className="flex w-44 flex-col items-stretch gap-1.5">
+                    <ReportRoleActions
+                      scope={projectHealth ? "project" : "account"}
+                      row={row}
+                      role={effectiveRole}
+                      periodId={periodId}
+                      backPath={backPath}
+                    />
+                    {library}
+                  </div>
+                );
+              }
+              const current =
+                row.risk_status === "Not Submitted" && healthActions ? (
+                  // Same primary button, disabled: no report for this period.
+                  <span
+                    aria-disabled="true"
+                    title="No report submitted for this period"
+                    className={disabledButtonClass}
+                  >
+                    View Current Report
+                    <ArrowRight data-icon="inline-end" />
+                  </span>
+                ) : row.risk_status === "Not Submitted" ? (
+                  <span
+                    aria-disabled="true"
+                    title="No report submitted for this period"
+                    className="inline-flex cursor-not-allowed items-center gap-1 rounded-xl bg-slate-200 px-2.5 py-1 text-xs leading-tight font-semibold text-slate-400"
+                  >
+                    <FileText className="size-3 shrink-0" />
+                    <span>View<br />Report</span>
+                  </span>
+                ) : healthActions ? (
+                  <Link
+                    href={rowHref(row)}
+                    title={projectHealth ? "Open this project's current report" : "Open this account's current report"}
+                    className={cn(
+                      buttonVariants({ size: "xs" }),
+                      // App primary button colours (same as Update QBR / Save).
+                      "bg-[#1a4a7a] px-2.5 font-semibold text-white hover:bg-[#15406b]",
+                    )}
+                  >
+                    View Current Report
+                    <ArrowRight data-icon="inline-end" />
+                  </Link>
+                ) : (
+                  <Link
+                    href={rowHref(row)}
+                    title={projectHealth ? "Open this project's report" : "Open this account's report"}
+                    className="inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap text-blue-700 hover:underline"
+                  >
+                    View report →
+                  </Link>
+                );
+              if (!healthActions) return current;
+              return (
+                <div className="flex w-44 flex-col items-stretch gap-1.5">
+                  {current}
+                  {library}
+                </div>
+              );
+            },
           }}
           renderEntity={(row) => (
             <div className="flex flex-col gap-1.5">

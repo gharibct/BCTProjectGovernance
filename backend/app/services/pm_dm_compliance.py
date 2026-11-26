@@ -5,14 +5,19 @@ Source: design-reference/Governance-One-Adoption-Flash.xlsx. A person owes
     proxy PM of, and
   - the weekly account status report of every account they are the Primary or a
     proxy Delivery Manager of.
-The selected completed Weekly period and the three before it supply the columns
-(a rolling 4-week score; reporting happens ON the end date).
+Two views:
+  - weekly: the selected completed Weekly period and the three before it are the
+    columns (a rolling 4-week score; reporting happens ON the end date);
+  - monthly: the combo lists the last 6 months that have a completed week; the
+    columns are the completed Weekly periods whose end date falls in the selected
+    month (so the current month only shows the weeks that have ended).
 
 "Owed", the restriction switch-off and the late rule are the shared ones used by
 the Project Health report-submission cards (services/dashboard.py `_owed_pairs`,
 `project_period_restriction`, services/report_timeliness.py `is_late`).
 """
 
+from calendar import monthrange
 from collections import defaultdict
 from dataclasses import replace
 from datetime import date
@@ -28,6 +33,7 @@ from app.models.regional_status import AccountStatusReport
 from app.models.users import User, UserAccount
 from app.schemas.dashboard import (
     PmDmComplianceCell,
+    PmDmComplianceMonth,
     PmDmCompliancePeriod,
     PmDmComplianceResponse,
     PmDmComplianceRow,
@@ -46,6 +52,21 @@ from app.services.report_timeliness import is_late
 
 PERIOD_COMBO_LIMIT = 12
 ROLLING_WEEKS = 4
+MONTH_COMBO_LIMIT = 6
+
+_MONTH_ABBR = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def month_label(month: date) -> str:
+    return f"{_MONTH_ABBR[month.month - 1]} {month.year}"
+
+
+def month_key(month: date) -> str:
+    return f"{month.year:04d}-{month.month:02d}"
+
+
+def _month_end(month: date) -> date:
+    return month.replace(day=monthrange(month.year, month.month)[1])
 
 
 async def completed_weekly_periods(db: AsyncSession, today: date | None = None) -> list[ReportingPeriod]:
@@ -81,6 +102,54 @@ async def _rolling_weeks(db: AsyncSession, selected: ReportingPeriod, today: dat
     return sorted((await db.execute(stmt)).scalars().all(), key=lambda w: w.end_date)
 
 
+async def completed_months(db: AsyncSession, today: date | None = None) -> list[PmDmComplianceMonth]:
+    """The last 6 months holding at least one completed Weekly period, newest
+    first - the monthly view's period combo options."""
+    today = today or date.today()
+    ends = (
+        await db.execute(
+            select(ReportingPeriod.end_date)
+            .where(
+                ReportingPeriod.period_type == "Weekly",
+                ReportingPeriod.is_active.is_(True),
+                ReportingPeriod.end_date <= today,
+            )
+            .order_by(ReportingPeriod.end_date.desc())
+        )
+    ).scalars()
+    months: list[PmDmComplianceMonth] = []
+    seen: set[date] = set()
+    for end in ends:
+        first = end.replace(day=1)
+        if first in seen:
+            continue
+        seen.add(first)
+        months.append(
+            PmDmComplianceMonth(
+                key=month_key(first), label=month_label(first), start_date=first, end_date=_month_end(first)
+            )
+        )
+        if len(months) >= MONTH_COMBO_LIMIT:
+            break
+    return months
+
+
+async def _month_weeks(db: AsyncSession, month: date, today: date) -> list[ReportingPeriod]:
+    """Completed Weekly periods ending in the selected month (oldest first)."""
+    stmt = (
+        select(ReportingPeriod)
+        .where(
+            ReportingPeriod.period_type == "Weekly",
+            ReportingPeriod.is_active.is_(True),
+            ReportingPeriod.end_date >= month,
+            ReportingPeriod.end_date <= _month_end(month),
+            ReportingPeriod.end_date <= today,
+        )
+        .order_by(ReportingPeriod.end_date)
+    )
+    return sorted((await db.execute(stmt)).scalars().all(), key=lambda w: w.end_date)
+
+
 def _pct(part: int, whole: int) -> int:
     return round(part / whole * 100) if whole else 0
 
@@ -88,6 +157,7 @@ def _pct(part: int, whole: int) -> int:
 async def pm_dm_compliance(
     db: AsyncSession, filters: DashboardFilters, selected: ReportingPeriod | None, today: date | None = None
 ) -> PmDmComplianceResponse:
+    """Weekly view: one column per week of the rolling 4-week window."""
     today = today or date.today()
     weeks = await _rolling_weeks(db, selected, today) if selected is not None else []
     period = (
@@ -97,11 +167,39 @@ async def pm_dm_compliance(
         if selected is not None
         else None
     )
+    return await _compliance(db, filters, "week", period, weeks, today)
+
+
+async def pm_dm_compliance_monthly(
+    db: AsyncSession, filters: DashboardFilters, month: date | None, today: date | None = None
+) -> PmDmComplianceResponse:
+    """Monthly view: one column per completed week ending in the selected month."""
+    today = today or date.today()
+    if month is None:
+        return PmDmComplianceResponse(view="month", period=None, weeks=[], rows=[], summary=_summary([]))
+    month = month.replace(day=1)
+    weeks = await _month_weeks(db, month, today)
+    period = PmDmCompliancePeriod(
+        id=None,
+        label=month_label(month),
+        start_date=month,
+        end_date=weeks[-1].end_date if weeks else _month_end(month),
+    )
+    return await _compliance(db, filters, "month", period, weeks, today)
+
+
+async def _compliance(
+    db: AsyncSession,
+    filters: DashboardFilters,
+    view: str,
+    period: PmDmCompliancePeriod | None,
+    weeks: list[ReportingPeriod],
+    today: date,
+) -> PmDmComplianceResponse:
+    """Rows for the given weeks (one grid column each)."""
     week_models = [PmDmComplianceWeek(period_id=w.id, label=w.label, end_date=w.end_date) for w in weeks]
     if not weeks:
-        return PmDmComplianceResponse(
-            period=period, weeks=week_models, rows=[], summary=_summary([])
-        )
+        return PmDmComplianceResponse(view=view, period=period, weeks=week_models, rows=[], summary=_summary([]))
 
     week_ids = [w.id for w in weeks]
     # user_id -> period_id -> [expected, submitted, on_time]
@@ -223,7 +321,7 @@ async def pm_dm_compliance(
             )
         )
     rows.sort(key=lambda r: r.name.lower())
-    return PmDmComplianceResponse(period=period, weeks=week_models, rows=rows, summary=_summary(rows))
+    return PmDmComplianceResponse(view=view, period=period, weeks=week_models, rows=rows, summary=_summary(rows))
 
 
 def _summary(rows: list[PmDmComplianceRow]) -> PmDmComplianceSummary:

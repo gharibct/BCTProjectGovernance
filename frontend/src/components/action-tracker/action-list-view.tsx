@@ -43,6 +43,7 @@ export function ActionListView({
   onSelect,
   onCreate,
   canCreate = true,
+  createDisabledReason,
   scopeLabel,
 }: {
   // Purely presentational — the caller fetches (useActions for one entity,
@@ -59,6 +60,9 @@ export function ActionListView({
   // (ActionTrackerDrawer) never gated this client-side, relying on the
   // server to reject the POST, so existing usages are unaffected.
   canCreate?: boolean;
+  // When set, "New Action" is shown but disabled (read-only), with this text
+  // as its tooltip — e.g. the "All" view, where there's no single target.
+  createDisabledReason?: string;
   // Geo/Account/Project name for a row, shown as a solid pill distinct from
   // the pastel status/priority badges — mainly matters on the standalone
   // Actions page's "All" view, where one list mixes rows from several
@@ -79,10 +83,16 @@ export function ActionListView({
       <div className="flex items-center justify-between gap-2">
         <Segmented options={FILTERS} value={filter} onChange={setFilter} className="h-9" />
         {canCreate ? (
-          <Button size="sm" className="gap-1.5" onClick={onCreate}>
-            <Plus className="size-4" />
-            New Action
-          </Button>
+          <span title={createDisabledReason}>
+            <Button
+              onClick={onCreate}
+              disabled={!!createDisabledReason}
+              className="h-9 gap-2 bg-[#1a4a7a] px-4 text-sm font-semibold text-white hover:bg-[#15406b]"
+            >
+              <Plus className="size-4" />
+              New Action
+            </Button>
+          </span>
         ) : null}
       </div>
 

@@ -23,6 +23,7 @@ const SCOPE_ACTION_LEVEL: Record<ReviewScope, ActionLevel> = {
 };
 import { GeoAccountMatrixSection } from "./geo-account-matrix-section";
 import { OverviewSection } from "./overview-section";
+import { AccountRiskStrip, cameFromRiskDashboard } from "./account-risk-strip";
 import { isReportFrozen, type ProjectStatusReport } from "@/lib/api/project-status";
 import { ReportAttachmentsView } from "@/components/reporting/report-attachments-section";
 import { CustomerCommunicationSection } from "./customer-communication-section";
@@ -204,7 +205,16 @@ function PeriodAwareBody({ scope, scopeId, mode }: { scope: ReviewScope; scopeId
             </>
           ) : (
             <>
-              <OverviewSection scope={scope} scopeId={scopeId} periodId={periodId} />
+              <OverviewSection
+                scope={scope}
+                scopeId={scopeId}
+                periodId={periodId}
+                strip={
+                  scope === "account" && cameFromRiskDashboard(back) ? (
+                    <AccountRiskStrip accountId={scopeId} periodId={periodId} />
+                  ) : null
+                }
+              />
               <RagStatusSection scope={scope} scopeId={scopeId} periodId={periodId} />
               {scope === "project" ? (
                 // Under scope "project" the reports are ProjectStatusReports.

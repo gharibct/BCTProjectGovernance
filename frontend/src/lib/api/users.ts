@@ -8,6 +8,8 @@ export type UserPayload = {
   full_name: string;
   email: string;
   role_id: string;
+  geo_id?: string | null;
+  region_id?: string | null;
   is_active?: boolean;
 };
 

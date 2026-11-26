@@ -2,7 +2,11 @@
 
 import { useProjectHealthFilters, useScreenFilters } from "@/stores/project-health-filters";
 import * as React from "react";
-import { FileDown, LayoutGrid, Users } from "lucide-react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { ArrowRight, FileDown, LayoutGrid, Users } from "lucide-react";
+
+import { buttonVariants } from "@/components/ui/button";
 
 import { PaginationBar } from "@/components/forms/pagination-bar";
 import { RegisterTable, type RegisterColumn } from "@/components/forms/register-table";
@@ -20,6 +24,7 @@ import { ProjectHealthFilterBar } from "./project-health-filter-bar";
 import { AccentSection, BackToProjectHealth, Card, ErrorBlock, formatDate, RagFilterTiles } from "./project-health-kpi";
 import { downloadCustomerCommunicationFile } from "@/lib/api/customer-communications";
 import { usePageBanner } from "@/stores/page-banner";
+import { useEffectiveRole } from "@/stores/session";
 
 const PAGE_SIZE = 10;
 
@@ -90,6 +95,17 @@ export function ProjectHealthCustomerAccountReports({ standalone = false }: { st
   const kpi = summary?.customer_account_reports;
   const showError = usePageBanner((state) => state.showError);
   const previousLabels = kpi?.previous_quarter_labels ?? ["—", "—", "—"];
+  const pathname = usePathname();
+  const effectiveRole = useEffectiveRole();
+
+  // View QBR opens the account's Update Account QBR page: editable for Geo
+  // Head and Delivery Manager, view-only (mode=view) for every other role. `from` drives that
+  // page's breadcrumb back here.
+  const qbrHref = (accountId: string) => {
+    const params = new URLSearchParams({ from: pathname });
+    if (effectiveRole !== "GEO_HEAD" && effectiveRole !== "ACCOUNT_MANAGER") params.set("mode", "view");
+    return `/account-reporting/${accountId}/customer-communications?${params.toString()}`;
+  };
 
   const chip = (title: string, label: string, apply: () => void) => (
     <button
@@ -144,7 +160,25 @@ export function ProjectHealthCustomerAccountReports({ standalone = false }: { st
           `Geo Head: ${row.geo_head_name ?? "—"}`,
         ].join(" | "),
     },
-    { key: "status", label: "Current QBR Status", className: `${COMPACT} ${CURRENT_TINT}`, render: (row) => <StatusPill value={row.status} />, excelValue: (row) => row.status },
+    {
+      key: "status",
+      label: "Current QBR Status",
+      className: `${COMPACT} ${CURRENT_TINT}`,
+      render: (row) => (
+        <div className="flex flex-col items-start gap-2">
+          <StatusPill value={row.status} />
+          <Link href={qbrHref(row.account_id)} className={cn(
+              buttonVariants({ size: "xs" }),
+              // App primary button colours (same as Update QBR / Save).
+              "bg-[#1a4a7a] px-2.5 font-semibold text-white hover:bg-[#15406b]",
+            )}>
+            View QBR
+            <ArrowRight data-icon="inline-end" />
+          </Link>
+        </div>
+      ),
+      excelValue: (row) => row.status,
+    },
     ...previousLabels.map(
       (label, i): RegisterColumn<Row> => ({
         key: `previous_${i}`,

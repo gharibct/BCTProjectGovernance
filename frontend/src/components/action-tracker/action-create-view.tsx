@@ -37,11 +37,15 @@ export function ActionCreateView({
   level: initialLevel,
   id: initialId,
   onDone,
+  targetPicker,
 }: {
   level: ActionLevel;
   id: string;
   name: string;
   onDone: () => void;
+  // Replaces the locked Level/Value combos with the caller's own editable
+  // picker (Action Tracking Dashboard, which has no fixed screen context).
+  targetPicker?: React.ReactNode;
 }) {
   const { data: geos = [] } = useGeos();
   const { data: accounts = [] } = useAccounts();
@@ -130,12 +134,20 @@ export function ActionCreateView({
     );
   };
 
-  return (
-    <div className="flex flex-col gap-5 p-6">
-      <p className="text-xs text-slate-400">
-        Source: {LEVEL_LABEL[initialLevel]} <span className="mx-1">›</span> {selectedValue?.name ?? "—"}
-      </p>
+  // Compact layout (with a caller-supplied targetPicker, i.e. the wide Action
+  // Tracking Dashboard drawer): fields paired two per row and the buttons
+  // pinned to the drawer bottom so they're always visible.
+  const compact = targetPicker !== undefined;
 
+  return (
+    <div className={compact ? "flex flex-col gap-4 px-6 pt-5" : "flex flex-col gap-5 p-6"}>
+      {compact ? null : (
+        <p className="text-xs text-slate-400">
+          Source: {LEVEL_LABEL[initialLevel]} <span className="mx-1">›</span> {selectedValue?.name ?? "—"}
+        </p>
+      )}
+
+      {targetPicker ?? (
       <div className="grid grid-cols-2 gap-4">
         <Field label="Level" htmlFor="action-level" badge={<MandatoryBadge />}>
           <NativeSelect id="action-level" value={initialLevel} disabled>
@@ -157,6 +169,8 @@ export function ActionCreateView({
           </NativeSelect>
         </Field>
       </div>
+      )}
+      {targetPicker && errors.value ? <p className="-mt-3 text-xs text-red-600">{errors.value}</p> : null}
 
       <Field label="Action Title" htmlFor="action-title" badge={<MandatoryBadge />} error={errors.title}>
         <Input id="action-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="What needs to happen?" />
@@ -167,11 +181,12 @@ export function ActionCreateView({
           id="action-description"
           value={description}
           onChange={(e) => setDescription(e.target.value)}
-          rows={3}
+          rows={compact ? 2 : 3}
           placeholder="Add more detail (optional)"
         />
       </Field>
 
+      <PairRow compact={compact}>
       <Field label="Assign To" htmlFor="action-owner" badge={<MandatoryBadge />}>
         <ResourcePicker
           id="action-owner"
@@ -195,7 +210,9 @@ export function ActionCreateView({
       <Field label="Due Date" htmlFor="action-due-date" badge={<MandatoryBadge />} error={errors.due_date}>
         <Input id="action-due-date" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
       </Field>
+      </PairRow>
 
+      <PairRow compact={compact}>
       <Field label="Priority">
         <Segmented options={PRIORITIES} value={priority} onChange={setPriority} className="w-full" />
       </Field>
@@ -214,8 +231,15 @@ export function ActionCreateView({
           ))}
         </NativeSelect>
       </Field>
+      </PairRow>
 
-      <div className="mt-2 flex justify-end gap-3">
+      <div
+        className={
+          compact
+            ? "sticky bottom-0 -mx-6 mt-1 flex justify-end gap-3 border-t border-slate-200 bg-white px-6 py-4"
+            : "mt-2 flex justify-end gap-3"
+        }
+      >
         <Button variant="outline" onClick={onDone} disabled={createAction.isPending}>
           Cancel
         </Button>
@@ -230,4 +254,9 @@ export function ActionCreateView({
       </div>
     </div>
   );
+}
+
+// Two fields side by side in the compact layout; stacked (unchanged) otherwise.
+function PairRow({ compact, children }: { compact: boolean; children: React.ReactNode }) {
+  return compact ? <div className="grid grid-cols-2 gap-4">{children}</div> : <>{children}</>;
 }

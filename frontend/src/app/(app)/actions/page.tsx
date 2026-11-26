@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
 
-import { ActionsView } from "@/components/actions/actions-view";
+import { ActionTrackingDashboard } from "@/components/actions/action-tracking-dashboard";
 
 export const metadata: Metadata = {
-  title: "Actions | Governance One",
+  title: "Action Tracking Dashboard | Governance One",
 };
 
 export default function ActionsPage() {
-  return <ActionsView />;
+  return <ActionTrackingDashboard />;
 }

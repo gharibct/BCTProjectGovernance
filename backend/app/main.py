@@ -20,6 +20,14 @@ async def lifespan(_app: FastAPI):
     # The daily notification scans run from an in-process APScheduler. Tests use
     # httpx.ASGITransport, which never fires the lifespan, so this stays off
     # under pytest regardless of settings.enable_scheduler.
+    # Show which database this process is connected to (password masked). Uses
+    # uvicorn's logger so it appears in the console at the default log level.
+    from sqlalchemy.engine import make_url
+
+    logging.getLogger("uvicorn.error").info(
+        "DATABASE_URL = %s", make_url(settings.database_url).render_as_string(hide_password=True)
+    )
+
     scheduler = None
     if settings.enable_scheduler:
         from app.core.scheduler import build_scheduler
